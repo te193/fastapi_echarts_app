@@ -71,6 +71,13 @@
     "\u5386\u53f290\u5929\u6709\u8d27\u65e5\u9500\u53ea\u7528\u4e8e\u8865\u8d27\u6570\u91cf\u515c\u5e95\u6807\u8bb0\uff0c\u4e0d\u53c2\u4e0e\u5e93\u5b58\u652f\u6491\u5929\u6570\u548c\u5206\u5c42\u5224\u65ad\u3002"
   ];
   LEVEL_HELP['可售紧张，暂不新增补货'] = ['原层级为库存充足，原补货量为0，FBA当前可售库存÷当前加权日销≤35天。', '核对到货或发货进度，不新增采购。原紧急、建议、计划、日销为0、历史兜底及MOQ规则保持原样。'];
+  [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].forEach(function (level, index) {
+    LEVEL_HELP[level] = [
+      ['需补货且当前可售天数≤35天。', '需补货且35天<当前可售天数≤65天。', '需补货且当前可售天数>65天。'][index],
+      '分层依据：FBA严格可售库存 ÷ 当前加权日销，不计在途和本地库存，不扣采购交期。',
+      '补货数量、箱数及货值维持原计算。合并组缺少可靠可售口径时保留原组层级，需结合明细核查。'
+    ];
+  });
   var text = {
     loading: "\u52a0\u8f7d\u4e2d...",
     loadFailed: "\u52a0\u8f7d\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u8865\u8d27\u7ed3\u679c\u8868\u3002",
@@ -940,6 +947,7 @@
       onFilterChanged: handleGridFilterChanged,
       columnDefs: [
         { headerName: text.level, field: "level", pinned: "left", width: 118, sort: colSort("level"), cellRenderer: function (params) { return '<span class="status-pill level-' + app.escapeHtml(String((params.data || {}).level_sort || "")) + '">' + app.escapeHtml(params.value || "") + '</span>'; } },
+        { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
@@ -952,7 +960,7 @@
         { headerName: categoryPeriod + text.periodProfitRate, field: "profit_rate_30d", width: 120, type: "numericColumn", sort: colSort("profit_rate_30d"), cellRenderer: function (params) { return window.kanbanGrid.percent(params.value, 2); } },
         { headerName: text.category, field: "category", width: 118, sort: colSort("category") },
         {
-          headerName: "库存 / 交期",
+          headerName: "总库存 / 交期",
           field: "support_days",
           width: 176,
           minWidth: 166,

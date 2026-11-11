@@ -27,6 +27,40 @@ def test_only_original_sufficient_zero_demand_and_tight_stock_is_split(qty,daily
 def test_original_levels_remain_unchanged(sort,label):
     assert evaluate(support_replenish_level_sort=sort,support_replenish_level=label)==label
 
+@pytest.mark.parametrize('qty,expected',[(2,'紧急补货'),(35,'紧急补货'),(35.001,'建议补货'),(65.001,'计划补货')])
+def test_positive_demand_uses_fulfillable_days_not_original_total_tier(qty,expected):
+    assert evaluate(afn_fulfillable_quantity=qty,support_replenish_level_sort=3,
+        support_replenish_level='计划补货',executable_replenish_qty=50,calculated_replenish_qty=50)==expected
+
+def test_linear_flow_pairing_keeps_new_missing_and_category_transition_rows():
+    from datetime import date
+    s=ReplenishmentLayerTrialService()
+    rows=[dict(cur_date=date(2026,11,10),country_category='EU',seller_name_new='A',seller_sku_adj='M',
+               max_sku='S',flow_level='库存充足',flow_sort=4,role_category='瘦狗产品',replenish_qty=0),
+          dict(cur_date=date(2026,11,11),country_category='EU',seller_name_new='A',seller_sku_adj='M',
+               max_sku='',flow_level=TIGHT,flow_sort=8,role_category='潜力产品',replenish_qty=0),
+          dict(cur_date=date(2026,11,10),country_category='EU',seller_name_new='A',seller_sku_adj='gone',flow_level='紧急补货',flow_sort=1),
+          dict(cur_date=date(2026,11,11),country_category='EU',seller_name_new='A',seller_sku_adj='new',flow_level='计划补货',flow_sort=3)]
+    paired=s._pair_flow_rows(rows,date(2026,11,11),date(2026,11,10),'all')
+    assert len(paired)==3
+    result={r['seller_sku_adj']:r for r in paired}
+    assert result['M']['prev_level']=='库存充足' and result['M']['cur_level']==TIGHT
+    assert result['M']['max_sku']==''  # same COALESCE behavior as the original SQL
+    assert result['gone']['cur_level'] is None
+    assert result['new']['prev_level'] is None
+    assert len(s._pair_flow_rows(rows,date(2026,11,11),date(2026,11,10),'瘦狗产品'))==1
+    rows[0]['max_sku']='old-code'
+    rows[1]['max_sku']='new-code'
+    matched=s._pair_flow_rows(rows,date(2026,11,11),date(2026,11,10),'all','new%')
+    assert len(matched)==2  # SKU match plus the actually new MSKU
+    match=next(r for r in matched if r['seller_sku_adj']=='M')
+    assert match['prev_level']=='库存充足'
+    assert not s._pair_flow_rows(rows,date(2026,11,11),date(2026,11,10),'all','old-code')
+    rows[0]['seller_sku_adj']='m'
+    rows[0]['seller_name_new']='a'
+    case_insensitive=s._pair_flow_rows(rows,date(2026,11,11),date(2026,11,10),'all','new-code')
+    assert len(case_insensitive)==1 and case_insensitive[0]['prev_level']=='库存充足'
+
 def test_special_and_unknown_group_data_do_not_get_reclassified():
     assert evaluate(moq_status='below_minimum')=='低于最小起订量'
     assert evaluate(history_recovery_flag=1,moq_status=None)=='历史兜底'

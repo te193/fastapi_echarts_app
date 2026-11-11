@@ -9,6 +9,17 @@ const origin = process.env.PREVIEW_URL || 'http://127.0.0.1:8001';
   try {
     const page=await browser.newPage({viewport:{width:1600,height:1000}});
     const errors=[]; page.on('pageerror', e=>errors.push(e.message));
+    const start=Date.now();
+    const [fullResponse]=await Promise.all([
+      page.waitForResponse(r=>r.url().includes('/api/replenishment?') && r.status()===200,{timeout:30000}),
+      page.goto(origin+'/replenishment?snapshot_date=2026-11-11',{waitUntil:'domcontentloaded'})
+    ]);
+    const full=await fullResponse.json();
+    assert.equal(full.summary.replenish_qty,23938);
+    assert.ok(full.items.length>0);
+    await page.waitForSelector('#tableWrap .ag-row',{timeout:15000});
+    assert.match(await page.locator('#tableWrap').innerText(),/当前可售天数/);
+    console.log('Full snapshot loaded in',((Date.now()-start)/1000).toFixed(2),'seconds');
     const loaded=page.waitForResponse(r=>r.url().includes('/api/replenishment?') && r.status()===200,{timeout:60000});
     await page.goto(origin+'/replenishment-level-preview?snapshot_date=2026-10-28&keyword=JKM-012a',{waitUntil:'domcontentloaded'});
     const data=await (await loaded).json();
