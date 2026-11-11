@@ -921,6 +921,15 @@
     ].join("");
   }
 
+  function renderReplenishmentLevelCell(params) {
+    var value = params.value || '';
+    var classes = 'status-pill replenishment-level-badge level-' + app.escapeHtml(String((params.data || {}).level_sort || ''));
+    if (value === '可售紧张，暂不新增补货') {
+      return '<span class="' + classes + '" title="' + app.escapeHtml(value) + '"><strong>可售紧张</strong><small>暂不新增补货</small></span>';
+    }
+    return '<span class="' + classes + '" title="' + app.escapeHtml(value) + '">' + app.escapeHtml(value) + '</span>';
+  }
+
   function renderTable(payload) {
     var rows = payload.items || [];
     closeLeadTimePopover();
@@ -946,7 +955,7 @@
       overlayNoRowsTemplate: '<span class="ag-empty-copy">' + app.escapeHtml(text.noRows) + '</span>',
       onFilterChanged: handleGridFilterChanged,
       columnDefs: [
-        { headerName: text.level, field: "level", pinned: "left", width: 118, sort: colSort("level"), cellRenderer: function (params) { return '<span class="status-pill level-' + app.escapeHtml(String((params.data || {}).level_sort || "")) + '">' + app.escapeHtml(params.value || "") + '</span>'; } },
+        { headerName: text.level, field: "level", pinned: "left", width: 138, minWidth: 132, maxWidth: 190, sort: colSort("level"), cellClass: 'replenishment-level-cell', tooltipField: 'level', cellRenderer: renderReplenishmentLevelCell },
         { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },

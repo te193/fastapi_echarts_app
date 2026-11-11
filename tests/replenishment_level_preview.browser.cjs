@@ -36,6 +36,11 @@ const origin = process.env.PREVIEW_URL || 'http://127.0.0.1:8001';
     assert.equal(await page.locator('.side-nav').count(),1);
     assert.equal(await page.locator('#summaryGrid .action-kpi-card').count(),5);
     assert.equal(await page.locator('[data-level="可售紧张，暂不新增补货"]').count() > 0,true);
+    const bounds=await page.locator('#tableWrap .ag-row [col-id="level"]').first().evaluate(cell=>{
+      const badge=cell.querySelector('.status-pill'), a=cell.getBoundingClientRect(), b=badge.getBoundingClientRect();
+      return {fits:b.left>=a.left && b.right<=a.right && b.top>=a.top && b.bottom<=a.bottom};
+    });
+    assert.equal(bounds.fits,true,'Layer badge must fit inside its own cell without overlapping MSKU');
     await page.screenshot({path:'.codex_tmp/original-layout-jkm.png',fullPage:true});
     const response=page.waitForResponse(r=>r.url().includes('/api/replenishment?')&&r.status()===200,{timeout:60000});
     await page.selectOption('#levelSelect','紧急补货');
