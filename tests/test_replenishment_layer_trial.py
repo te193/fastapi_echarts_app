@@ -18,7 +18,7 @@ def test_sql_layer_uses_fulfillable_not_total_inventory(qty,daily,merged,expecte
     assert value == expected
 
 
-def evaluate(**changes):
+def evaluate(stage=False, **changes):
     fields=dict(afn_fulfillable_quantity=2,daily_avg_sales=1,asin_merge_flag=0,
                 stock_up_num=0,local_quantity=0,sc_quantity_local_valid=0,
                 moq_status='met',executable_replenish_qty=10,calculated_replenish_qty=10,
@@ -26,16 +26,17 @@ def evaluate(**changes):
                 replenish_block_reason='',max_cg_box_pcs=50)
     fields.update(changes)
     service=ReplenishmentLayerTrialService()
-    sql='select '+service._display_level_expr('r')+' from (select '+', '.join(':'+k+' as '+k for k in fields)+') r'
+    expr=service._fulfillment_stage_label_expr('r') if stage else service._display_level_expr('r')
+    sql='select '+expr+' from (select '+', '.join(':'+k+' as '+k for k in fields)+') r'
     sql=re.sub(r'%\((\w+)\)s',r':\1',sql)
     with sqlite3.connect(':memory:') as conn:
         return conn.execute(sql,{**service._with_display_level_params({}),**fields}).fetchone()[0]
 
 
 @pytest.mark.parametrize('changes,expected',[
-    ({'stock_up_num':500},'已补货待到货'),
-    ({'sc_quantity_local_valid':500,'local_quantity':500},'待发货'),
-    ({'local_quantity':500},'采购待处理'),
+    ({'stock_up_num':500},'暂不补货'),
+    ({'sc_quantity_local_valid':500,'local_quantity':500},'暂不补货'),
+    ({'local_quantity':500},'暂不补货'),
     ({'afn_fulfillable_quantity':1000,'stock_up_num':500},'库存充足'),
     ({},'暂不补货'),
     ({'moq_status':'below_minimum','calculated_replenish_qty':20,'stock_up_num':500},'低于最小起订量'),
@@ -46,6 +47,18 @@ def evaluate(**changes):
 def test_zero_qty_is_never_urgent_and_does_not_imply_supply_is_sufficient(changes,expected):
     assert evaluate(**{**dict(executable_replenish_qty=0,calculated_replenish_qty=0,
                            replenish_qty=0,support_replenish_level_sort=4),**changes})==expected
+
+
+@pytest.mark.parametrize('changes,state',[
+    ({'stock_up_num':500},'已补货待到货'),
+    ({'sc_quantity_local_valid':500},'待发货'),
+    ({'local_quantity':500},'采购待处理'),
+])
+def test_supply_progress_is_detail_only(changes,state):
+    values=dict(executable_replenish_qty=0,calculated_replenish_qty=0,
+                replenish_qty=0,support_replenish_level_sort=4,**changes)
+    assert evaluate(**values)=='暂不补货'
+    assert evaluate(stage=True,**values)==state
 
 
 def test_every_procurement_expression_is_inherited_unchanged():

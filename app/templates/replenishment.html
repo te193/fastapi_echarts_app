@@ -3,7 +3,7 @@
 {% block content %}
 <header class="hero hero-compact">
   <h1>&#34917;&#36135;&#35745;&#21010;</h1>
-  <p class="period-hint">测试分支 · 仅调整补货层级，补货数量沿用原结果。需补货商品按FBA可售天数分层；无需再补且已有供给的商品显示待到货／待发货，可售紧张单独提示。</p>
+  <p class="period-hint">测试分支 · 仅调整补货层级，补货数量沿用原结果。需补货商品按FBA可售天数分层；其余归入暂不补货，进度及可售风险在明细查看。</p>
 </header>
 
 <section class="panel filters-panel">
@@ -258,6 +258,6 @@
 
 {% block scripts %}
 <script>window.replenishmentLayerTrial = true;</script>
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261111layertrial2"></script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261111layertrial3"></script>
 <script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20260727stagefilters1"></script>
 {% endblock %}
