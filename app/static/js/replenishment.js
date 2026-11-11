@@ -74,12 +74,16 @@
   if (layerTrial) {
     [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED, LEVEL_SUFFICIENT, LEVEL_ZERO_SALES].forEach(function (level, index) {
       LEVEL_HELP[level] = [
-        ['当前可售天数 ≤ 35天。', '35天 < 当前可售天数 ≤ 65天。', '65天 < 当前可售天数 ≤ 90天。', '当前可售天数 > 90天。', '当前加权日销为空或不大于0，无法计算可售天数。'][index],
+        ['原可执行补货量>0，当前可售天数 ≤ 35天。', '原可执行补货量>0，35天 < 当前可售天数 ≤ 65天。', '原可执行补货量>0，当前可售天数 > 65天。', '原计算无需新增补货，当前可售天数 > 90天。', '当前加权日销为空或不大于0，无法计算可售天数。'][index],
         '当前可售天数 = FBA当前可售库存 ÷ 当前加权日销，不计在途或本地库存，不扣采购交期。',
         '只调整层级；补货数量、箱数、货值继续使用原采购结果。'
       ];
     });
     LEVEL_HELP['无法计算'] = ['当前快照缺少可靠的完整同ASIN组日销或可售库存，暂不判断层级。'];
+    LEVEL_HELP['已补货待到货'] = ['原计算无需新增补货，已有FBA在途；不计入紧急、建议、计划补货。可售紧张时核对在途到货日期。'];
+    LEVEL_HELP['待发货'] = ['原计算无需新增采购，暂无FBA在途且有本地可用库存；安排发货，可售紧张时优先处理。'];
+    LEVEL_HELP['采购待处理'] = ['原计算无需新增补货，库存池含采购等数量，但暂无FBA在途或本地可用库存；核实采购到仓进度。'];
+    LEVEL_HELP['暂不补货'] = ['原可执行补货量为0，可能受承接资格、触发量或其他限制影响；不能据此认定已经补足，结合原层级和不补货原因核对。'];
   }
   var text = {
     loading: "\u52a0\u8f7d\u4e2d...",
@@ -953,6 +957,7 @@
         { headerName: text.level, field: "level", pinned: "left", width: 118, sort: colSort("level"), cellRenderer: function (params) { return '<span class="status-pill level-' + app.escapeHtml(String((params.data || {}).level_sort || "")) + '">' + app.escapeHtml(params.value || "") + '</span>'; } },
         { headerName: '原层级', field: 'original_level', width: 122, hide: !layerTrial, sortable: false },
         { headerName: '当前可售天数', field: 'preview_support_days', width: 138, hide: !layerTrial, sortable: false, type: 'numericColumn', tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
+        { headerName: '履约提示', field: 'fulfillment_risk_label', width: 112, hide: !layerTrial, sortable: false, cellRenderer: function (params) { return params.value ? '<span class="status-pill level-1">可售紧张</span>' : '—'; } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
