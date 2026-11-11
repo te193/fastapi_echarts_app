@@ -1,23 +1,27 @@
 """Isolated preview routes; no mutation, export or procurement endpoint changes."""
 import logging
 from datetime import date
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse, RedirectResponse
+from urllib.parse import urlencode
 
 from .services.replenishment_level_preview import preview_service
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-templates = Jinja2Templates(directory=str(Path(__file__).parent / 'templates'))
 
 
 @router.get('/replenishment-level-preview', response_class=HTMLResponse)
 def replenishment_level_preview_page(request: Request):
-    return templates.TemplateResponse(request, 'replenishment_level_preview.html', {})
+    params = dict(request.query_params)
+    for old, new in [('country', 'site'), ('new_level', 'level')]:
+        if old in params:
+            params[new] = params.pop(old)
+    for key in ('changed_only', 'urgent_zero_only'):
+        params.pop(key, None)
+    return RedirectResponse('/replenishment' + ('?' + urlencode(params) if params else ''))
 
 
 @router.get('/api/replenishment-level-preview')

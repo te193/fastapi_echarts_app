@@ -3,6 +3,7 @@
 {% block content %}
 <header class="hero hero-compact">
   <h1>&#34917;&#36135;&#35745;&#21010;</h1>
+  <p class="period-hint">测试分支 · 仅调整补货层级，补货数量沿用原结果。层级按FBA可售÷当前加权日销，不扣采购交期；同ASIN组依据不足时显示“无法计算”。</p>
 </header>
 
 <section class="panel filters-panel">
@@ -256,6 +257,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261014capacity5"></script>
+<script>window.replenishmentLayerTrial = true;</script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261111layertrial1"></script>
 <script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20260727stagefilters1"></script>
 {% endblock %}

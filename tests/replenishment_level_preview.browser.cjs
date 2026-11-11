@@ -1,82 +1,37 @@
-// Run against the isolated preview server. Requires Playwright and headless Edge.
+// Original page layout on the isolated trial port.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {chromium} = require('playwright');
 const origin = process.env.PREVIEW_URL || 'http://127.0.0.1:8001';
-
 (async () => {
   fs.mkdirSync('.codex_tmp', {recursive:true});
-  const browser = await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL || 'msedge', headless:true});
+  const browser=await chromium.launch({channel:'msedge',headless:true});
   try {
-    const page = await browser.newPage({viewport:{width:1600,height:1000}});
-    const errors = [], writes = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('request', request => {if (request.method() !== 'GET') writes.push(request.method() + ' ' + request.url());});
-    async function settled() {
-      await page.waitForFunction(() => document.querySelector('#tableWrap').getAttribute('aria-busy') === 'false');
-    }
-    async function action(fn) {
-      await Promise.all([page.waitForResponse(r => r.url().includes('/api/replenishment-level-preview') && r.request().method() === 'GET'), fn()]);
-      await settled();
-    }
-    await page.goto(origin + '/replenishment-level-preview');
-    await settled();
-    assert.equal(await page.locator('.summary-card').count(), 8);
-    assert.equal(await page.locator('#previewRows tr').count(), 50);
-    const first = await page.locator('#previewRows tr').first().innerText();
-    await action(() => page.locator('#nextPage').click());
-    assert.match(await page.locator('#pageInfo').innerText(), /第 2 /);
-    assert.notEqual(await page.locator('#previewRows tr').first().innerText(), first);
-    await action(() => page.getByRole('button', {name:/紧急但原补货为0/}).click());
-    assert.equal(await page.locator('#urgentZeroOnly').isChecked(), true);
-    for (const tr of await page.locator('#previewRows tr').all()) {
-      assert.equal(await tr.locator('td').nth(3).innerText(), '紧急补货');
-      assert.equal(await tr.locator('td').nth(4).innerText(), '0');
-    }
-    await action(() => page.getByRole('button', {name:/无法计算/}).click());
-    assert.equal(await page.locator('#newLevel').inputValue(), '无法计算');
-    assert.match(await page.locator('#previewRows tr').first().innerText(), /待核验/);
-    await action(() => page.locator('#changedOnly').check());
-    assert.match(await page.locator('#previewRows').innerText(), /没有记录/);
-    await page.goto(origin + '/replenishment-level-preview?snapshot_date=2026-10-28&keyword=JKM-012a');
-    await settled();
-    assert.equal(await page.locator('#previewRows tr').count(), 1);
-    const historic = await page.locator('#previewRows').innerText();
-    assert.match(historic, /紧急补货/); assert.match(historic, /2\.93/);
-    assert.equal(await page.locator('#previewRows tr td').nth(4).innerText(), '0');
-    await page.screenshot({path:'.codex_tmp/preview-jkm.png',fullPage:true});
-
-    // Slow obsolete request must never replace the result of a newer query.
-    await page.route('**/api/replenishment-level-preview?**', async route => {
-      if (new URL(route.request().url()).searchParams.get('keyword') === 'SLOW') {
-        await new Promise(resolve => setTimeout(resolve, 700));
-      }
-      try {await route.continue();} catch (_) { /* aborted obsolete request */ }
-    });
-    await page.locator('#keyword').fill('SLOW'); await page.getByRole('button', {name:'查询对照'}).click();
-    await page.locator('#keyword').fill('JKM-012a');
-    await action(() => page.getByRole('button', {name:'查询对照'}).click());
-    await page.waitForTimeout(800);
-    assert.match(await page.locator('#previewRows').innerText(), /JKM-012a/);
-    await page.unroute('**/api/replenishment-level-preview?**');
-
-    await page.setViewportSize({width:390,height:844});
-    await page.screenshot({path:'.codex_tmp/preview-mobile.png',fullPage:true});
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
-    // A store absent from a new date must stay explicit, not silently disappear.
-    await page.goto(origin + '/replenishment-level-preview?store=__missing_store__');
-    await settled();
-    assert.equal(await page.locator('#store').inputValue(), '__missing_store__');
-    assert.equal(new URL(page.url()).searchParams.get('store'), '__missing_store__');
-    assert.match(await page.locator('#previewRows').innerText(), /没有记录/);
-    await page.reload(); await settled();
-    assert.equal(await page.locator('#store').inputValue(), '__missing_store__');
-    await page.route('**/api/replenishment-level-preview?**', route => route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({detail:'测试读取失败'})}));
-    await action(() => page.getByRole('button', {name:'查询对照'}).click());
-    assert.equal(await page.locator('#errorMessage').isVisible(), true);
-    assert.equal(await page.locator('#previewRows tr').count(), 0);
-    assert.equal(await page.locator('.summary-card').count(), 0);
-    assert.deepEqual(errors, []); assert.deepEqual(writes, []);
-    console.log('PASS: cards, zero-quantity risks, pagination, unknown groups, history case, stale requests, mobile, errors, GET-only browser requests');
+    const page=await browser.newPage({viewport:{width:1600,height:1000}});
+    const errors=[]; page.on('pageerror', e=>errors.push(e.message));
+    const loaded=page.waitForResponse(r=>r.url().includes('/api/replenishment?') && r.status()===200,{timeout:60000});
+    await page.goto(origin+'/replenishment-level-preview?snapshot_date=2026-10-28&keyword=JKM-012a',{waitUntil:'domcontentloaded'});
+    const data=await (await loaded).json();
+    assert.match(page.url(),/\/replenishment\?/);
+    assert.equal(data.items.length,1);
+    assert.equal(data.items[0].level,'紧急补货');
+    assert.equal(data.items[0].original_level,'库存充足');
+    assert.equal(data.items[0].preview_support_days,2.93);
+    assert.equal(data.items[0].replenish_qty,0);
+    await page.waitForSelector('#tableWrap .ag-row',{timeout:30000});
+    assert.equal(await page.locator('#dailyViewBtn').count(),1);
+    assert.equal(await page.locator('#summaryViewBtn').count(),1);
+    assert.equal(await page.locator('.side-nav').count(),1);
+    assert.equal(await page.locator('#summaryGrid .action-kpi-card').count(),5);
+    assert.match(await page.locator('#tableWrap').innerText(),/当前可售天数/);
+    assert.match(await page.locator('#tableWrap').innerText(),/原层级/);
+    await page.screenshot({path:'.codex_tmp/original-layout-jkm.png',fullPage:true});
+    const response=page.waitForResponse(r=>r.url().includes('/api/replenishment?')&&r.status()===200,{timeout:60000});
+    await page.selectOption('#levelSelect','库存充足');
+    const filtered=await (await response).json();
+    assert.equal(filtered.total,0);
+    await page.waitForSelector('#tableWrap .empty-state');
+    assert.deepEqual(errors,[]);
+    console.log('PASS: original layout/sidebar/KPIs/tracking entry, redirect, JKM new layer, unchanged quantity, new-layer filter');
   } finally {await browser.close();}
-})().catch(error => {console.error(error); process.exitCode=1;});
+})().catch(e=>{console.error(e);process.exitCode=1;});

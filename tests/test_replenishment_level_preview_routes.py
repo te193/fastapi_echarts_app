@@ -13,12 +13,9 @@ def client():
 
 
 def test_page_is_independent_and_has_read_only_label():
-    response = client().get('/replenishment-level-preview')
-    assert response.status_code == 200
-    assert '补货分层测试' in response.text
-    assert 'replenishment_level_preview.js' in response.text
-    assert 'replenishment.js' not in response.text
-    assert 'page_usage.js' not in response.text
+    response = client().get('/replenishment-level-preview', follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers['location'] == '/replenishment'
 
 
 def test_api_forwards_filters_and_validates_date_and_page(monkeypatch):

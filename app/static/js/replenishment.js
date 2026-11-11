@@ -1,6 +1,7 @@
 (function () {
   var app = window.kanbanApp;
   var query = new URLSearchParams(window.location.search);
+  var layerTrial = window.replenishmentLayerTrial === true;
   var LEVEL_ALL = "\u5168\u90e8";
   var LEVEL_URGENT = "\u7d27\u6025\u8865\u8d27";
   var LEVEL_SUGGESTED = "\u5efa\u8bae\u8865\u8d27";
@@ -70,6 +71,16 @@
     "\u5468\u671f\u65e5\u9500 = \u5468\u671f\u9500\u91cf / \u5468\u671f\u53ef\u552e\u5929\u6570\uff1b\u5f53\u53ef\u552e\u5929\u6570\u4e0d\u8db3\u65f6\uff0c\u4f1a\u7ed3\u540830\u5929\u65e5\u9500\u505a\u5e73\u6ed1\uff0c\u907f\u514d\u77ed\u5468\u671f\u7f3a\u8d27\u5bfc\u81f4\u65e5\u9500\u88ab\u653e\u5927\u3002",
     "\u5386\u53f290\u5929\u6709\u8d27\u65e5\u9500\u53ea\u7528\u4e8e\u8865\u8d27\u6570\u91cf\u515c\u5e95\u6807\u8bb0\uff0c\u4e0d\u53c2\u4e0e\u5e93\u5b58\u652f\u6491\u5929\u6570\u548c\u5206\u5c42\u5224\u65ad\u3002"
   ];
+  if (layerTrial) {
+    [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED, LEVEL_SUFFICIENT, LEVEL_ZERO_SALES].forEach(function (level, index) {
+      LEVEL_HELP[level] = [
+        ['当前可售天数 ≤ 35天。', '35天 < 当前可售天数 ≤ 65天。', '65天 < 当前可售天数 ≤ 90天。', '当前可售天数 > 90天。', '当前加权日销为空或不大于0，无法计算可售天数。'][index],
+        '当前可售天数 = FBA当前可售库存 ÷ 当前加权日销，不计在途或本地库存，不扣采购交期。',
+        '只调整层级；补货数量、箱数、货值继续使用原采购结果。'
+      ];
+    });
+    LEVEL_HELP['无法计算'] = ['当前快照缺少可靠的完整同ASIN组日销或可售库存，暂不判断层级。'];
+  }
   var text = {
     loading: "\u52a0\u8f7d\u4e2d...",
     loadFailed: "\u52a0\u8f7d\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u8865\u8d27\u7ed3\u679c\u8868\u3002",
@@ -371,6 +382,7 @@
       renderTable(payload);
       renderPagination(payload);
     }).catch(function (error) {
+      if (current !== token) return;
       console.error(error);
       elements.tableWrap.innerHTML = '<div class="empty-state compact">' + text.loadFailed + '</div>';
     });
@@ -405,11 +417,11 @@
   function renderSummary(payload) {
     var s = payload.summary || {};
     var cards = [
-      [text.replenishSku, formatNumber(s.calc_msku_count), "primary", "\u8865", "\u7d27\u6025/\u5efa\u8bae/\u8ba1\u5212\u4e09\u5c42\u5408\u8ba1"],
+      [layerTrial ? '原采购规则需补 MSKU' : text.replenishSku, formatNumber(s.calc_msku_count), "primary", "\u8865", layerTrial ? '采购数量口径保持原样' : "\u7d27\u6025/\u5efa\u8bae/\u8ba1\u5212\u4e09\u5c42\u5408\u8ba1"],
       [text.replenishQty, formatNumber(s.replenish_qty), "quantity", "\u6570", "\u6309\u7bb1\u89c4\u6574\u540e\u7684\u8865\u8d27\u603b\u6570"],
       [text.replenishValue, formatCurrency(s.replenish_cost), "value", "\u00a5", "\u6309\u91c7\u8d2d\u4ef7\u805a\u5408"],
       [text.skuCount, formatNumber(s.all_msku_count || s.sku_count), "context", "\u603b", "\u53c2\u4e0e\u8865\u8d27\u6d4b\u7b97"],
-      [LEVEL_SUFFICIENT + " / " + LEVEL_ZERO_SALES, formatNumber((s.sufficient_count || 0) + (s.zero_sales_count || 0)), "context", "\u4f59", "\u4e0d\u8fdb\u5165\u8865\u8d27\u8ba1\u7b97"]
+      [LEVEL_SUFFICIENT + " / " + LEVEL_ZERO_SALES, formatNumber((s.sufficient_count || 0) + (s.zero_sales_count || 0)), "context", "\u4f59", layerTrial ? '当前可售口径，采购数量独立判断' : "\u4e0d\u8fdb\u5165\u8865\u8d27\u8ba1\u7b97"]
     ];
     elements.summaryGrid.innerHTML = cards.map(function (card) {
       return [
@@ -525,7 +537,7 @@
 
   function renderLevelHelp(level) {
     var lines = (LEVEL_HELP[level] || []).slice();
-    if ([LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].indexOf(level) >= 0) {
+    if (!layerTrial && [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].indexOf(level) >= 0) {
       lines = lines.concat(DAILY_SALES_HELP, FLOW_HELP);
     }
     if (!lines.length) return "";
@@ -579,6 +591,7 @@
   }
 
   function renderFlowChips(row) {
+    if (layerTrial) return '';
     var flow = row.flow || {};
     var level = row.level || "";
     var chips = [
@@ -938,6 +951,8 @@
       onFilterChanged: handleGridFilterChanged,
       columnDefs: [
         { headerName: text.level, field: "level", pinned: "left", width: 118, sort: colSort("level"), cellRenderer: function (params) { return '<span class="status-pill level-' + app.escapeHtml(String((params.data || {}).level_sort || "")) + '">' + app.escapeHtml(params.value || "") + '</span>'; } },
+        { headerName: '原层级', field: 'original_level', width: 122, hide: !layerTrial, sortable: false },
+        { headerName: '当前可售天数', field: 'preview_support_days', width: 138, hide: !layerTrial, sortable: false, type: 'numericColumn', tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
