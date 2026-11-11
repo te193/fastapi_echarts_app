@@ -247,6 +247,8 @@ from .label_analysis_routes import router as label_analysis_router
 app.include_router(label_analysis_router)
 from .page_usage_routes import router as page_usage_router
 app.include_router(page_usage_router)
+from .replenishment_level_preview_routes import router as replenishment_level_preview_router
+app.include_router(replenishment_level_preview_router)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 from . import label_update_policy
