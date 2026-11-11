@@ -41,3 +41,9 @@ def test_every_procurement_expression_is_inherited_unchanged():
         '_display_replenish_box_qty_expr','_display_replenish_cost_expr',
         '_history_recovery_display_condition','_calc_pool_condition'):
         assert getattr(trial,name)('r')==getattr(original,name)('r')
+
+def test_new_category_has_same_passive_flow_semantics_as_sufficient():
+    from app.services.replenishment_data import FLOW_EXIT, FLOW_NEW
+    s=ReplenishmentLayerTrialService()
+    assert s._classify_flow_type({'prev_level':'紧急补货','cur_level':TIGHT})==FLOW_EXIT
+    assert s._classify_flow_type({'prev_level':TIGHT,'cur_level':'紧急补货'})==FLOW_NEW
