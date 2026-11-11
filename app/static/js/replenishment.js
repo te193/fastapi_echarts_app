@@ -957,6 +957,7 @@
       columnDefs: [
         { headerName: text.level, field: "level", pinned: "left", width: 138, minWidth: 132, maxWidth: 190, sort: colSort("level"), cellClass: 'replenishment-level-cell', tooltipField: 'level', cellRenderer: renderReplenishmentLevelCell },
         { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
+        { headerName: '总库存（件）', field: 'support_inventory_qty', width: 132, sortable: false, type: 'numericColumn', headerTooltip: '本链接补货口径总库存 = FBA可用库存 + FBA在途 + 本地库存池（含采购等状态）。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },

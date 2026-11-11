@@ -19,6 +19,7 @@ const origin = process.env.PREVIEW_URL || 'http://127.0.0.1:8001';
     assert.ok(full.items.length>0);
     await page.waitForSelector('#tableWrap .ag-row',{timeout:15000});
     assert.match(await page.locator('#tableWrap').innerText(),/当前可售天数/);
+    assert.match(await page.locator('#tableWrap').innerText(),/总库存（件）/);
     console.log('Full snapshot loaded in',((Date.now()-start)/1000).toFixed(2),'seconds');
     const loaded=page.waitForResponse(r=>r.url().includes('/api/replenishment?') && r.status()===200,{timeout:60000});
     await page.goto(origin+'/replenishment-level-preview?snapshot_date=2026-10-28&keyword=JKM-012a',{waitUntil:'domcontentloaded'});
@@ -29,6 +30,8 @@ const origin = process.env.PREVIEW_URL || 'http://127.0.0.1:8001';
     assert.equal(data.items[0].original_level,'库存充足');
     assert.equal(data.items[0].preview_support_days,2.93);
     assert.equal(data.items[0].replenish_qty,0);
+    assert.equal(data.items[0].support_inventory_qty,
+      data.items[0].available_total+data.items[0].stock_up_num+data.items[0].local_quantity);
     assert.equal(data.items[0].fulfillment_risk_label,'可售紧张');
     await page.waitForSelector('#tableWrap .ag-row',{timeout:30000});
     assert.equal(await page.locator('#dailyViewBtn').count(),1);
