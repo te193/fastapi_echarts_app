@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from etl.replenishment_roles import role_case
+from etl.replenishment_manual_holds import manual_hold_condition
 
 from etl.dashboard_daily_update import (
     CREATE_LOG_TABLE_SQL,
@@ -2956,6 +2957,17 @@ REPLENISHMENT_RESULT_SQL = REPLENISHMENT_RESULT_SQL.replace(
     "__REPLENISHMENT_ROLE_30D__", role_case("role_sales_30 / 30.0", "pprofit_ratio_30")
 )
 
+# Keep local temporary holds independent of the refreshed remote clearance table.
+# Group inventory/sales remain intact; only recipient eligibility and final output
+# are blocked. Clearance reference auditing must retain these manual restrictions.
+_manual_target_anchor = "      and not exists (\n          select 1\n          from etl_datasync_test.dashboard_replenishment_clearance_sync clearance"
+_manual_output_anchor = "      and (clearance.store = '全部' or clearance.store = lower(trim(merged.seller_name_new)))\n);"
+if REPLENISHMENT_RESULT_SQL.count(_manual_target_anchor) != 1 or REPLENISHMENT_RESULT_SQL.count(_manual_output_anchor) != 1:
+    raise RuntimeError('Cannot locate manual replenishment hold insertion points')
+REPLENISHMENT_RESULT_SQL = REPLENISHMENT_RESULT_SQL.replace(
+    _manual_target_anchor, f"      and not {manual_hold_condition('calc')}\n" + _manual_target_anchor
+).replace(_manual_output_anchor, _manual_output_anchor[:-1] + f"\nand not {manual_hold_condition('merged')};")
+
 REPLENISHMENT_TEMPORARY_SQL = (
     CHECK_DAILY_SNAPSHOTS_SQL,
     INSERT_SALABLE_DAYS_SQL,
@@ -3517,14 +3529,14 @@ def validate_replenishment_result(
     with conn.cursor() as cursor:
         cursor.execute(
             render_replenishment_sql(
-                """
+                f"""
                 select count(*) as row_count,
                     coalesce(sum(case when exists (
                         select 1
                         from etl_datasync_test.dashboard_replenishment_clearance_sync clearance
                         where clearance.msku = trim(r.seller_sku_adj)
                           and (clearance.store = '全部' or clearance.store = lower(trim(r.seller_name_new)))
-                    ) then 1 else 0 end), 0) as clearance_count
+                    ) or {manual_hold_condition('r')} then 1 else 0 end), 0) as clearance_count
                 from etl_datasync_test.dashboard_pur_plan_replenish_data r
                 where r.cur_date = %(snapshot_date)s
                 """,
@@ -3535,7 +3547,7 @@ def validate_replenishment_result(
         row = cursor.fetchone() or {}
     row_count = int(row.get("row_count") or 0)
     if int(row.get("clearance_count") or 0):
-        raise RuntimeError("补货结果仍含清货名单对象，生成校验失败。")
+        raise RuntimeError("补货结果仍含清货名单或临时禁补对象，生成校验失败。")
     if row_count <= 0:
         candidates = render_replenishment_work_table("tmp_pur_plan_candidate_keys", schemas)
         with conn.cursor() as cursor:
@@ -3546,7 +3558,7 @@ def validate_replenishment_result(
                         from etl_datasync_test.dashboard_replenishment_clearance_sync clearance
                         where clearance.msku = trim(candidate.seller_sku_adj)
                           and (clearance.store = '全部' or clearance.store = lower(trim(candidate.seller_name_new)))
-                    ) then 1 else 0 end), 0) as allowed_count
+                    ) and not {manual_hold_condition('candidate')} then 1 else 0 end), 0) as allowed_count
                 from {candidates} candidate
             """, schemas))
             eligibility = cursor.fetchone() or {}
