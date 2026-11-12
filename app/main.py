@@ -33,7 +33,7 @@ from .services.label_hub_detail_data import label_hub_detail_service
 from .services.label_hub_export import label_hub_export_service
 from .services.label_hub_change_data import label_hub_change_service
 from .services.price_review_data import price_review_service
-from .services.replenishment_data import replenishment_service
+from .services.replenishment_layer_trial import trial_service as replenishment_service
 from .services.replenishment_tracking_data import replenishment_tracking_service
 from .services.replenishment_tracking_summary_data import replenishment_tracking_summary_service
 from .services.return_goods_data import return_goods_service
@@ -247,6 +247,8 @@ from .label_analysis_routes import router as label_analysis_router
 app.include_router(label_analysis_router)
 from .page_usage_routes import router as page_usage_router
 app.include_router(page_usage_router)
+from .replenishment_level_preview_routes import router as replenishment_level_preview_router
+app.include_router(replenishment_level_preview_router)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 from . import label_update_policy

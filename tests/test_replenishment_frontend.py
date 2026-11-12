@@ -34,7 +34,7 @@ def test_margin_price_assets_use_cache_busting_versions():
     replenishment_template = (ROOT / "app" / "templates" / "replenishment.html").read_text(encoding="utf-8")
 
     assert "styles.css') }}?v=20260818rolegrid1" in base_template
-    assert "replenishment.js') }}?v=20261014capacity5" in replenishment_template
+    assert "replenishment.js') }}?v=20261112totaldays1" in replenishment_template
     assert "replenishment_tracking_summary.js') }}?v=20260727stagefilters1" in replenishment_template
 
 
@@ -169,7 +169,7 @@ def test_replenishment_grid_compacts_lead_time_metrics_into_one_column():
     table_block = script[script.index("function renderTable"):script.index("function renderLinkSummaryCell")]
 
     assert "function renderLeadTimeCell(params)" in script
-    assert 'headerName: "库存 / 交期"' in table_block
+    assert 'headerName: "总库存 / 交期"' in table_block
     assert 'field: "support_days"' in table_block
     assert "cellRenderer: renderLeadTimeCell" in table_block
     assert 'numberColumn(text.supportDays, "support_days"' not in table_block
