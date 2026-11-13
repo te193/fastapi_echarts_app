@@ -980,6 +980,7 @@
           cellRenderer: renderLeadTimeCell
         },
         numberColumn(text.available, "available_total", 104, 0),
+        { headerName: "FBA可售库存（件）", field: "afn_fulfillable_quantity", width: 152, type: "numericColumn", sort: colSort("afn_fulfillable_quantity"), headerTooltip: "当前链接的FBA可售库存，与当前可售天数使用同一可售库存口径。", cellRenderer: function (params) { return params.value == null ? "—" : formatNumber(params.value, 0); } },
         numberColumn(text.inTransit, "stock_up_num", 104, 0),
         numberColumn(text.local, "local_quantity", 104, 0),
         numberColumn(text.purchasePlan, "purchase_plan_quantity", 118, 0),
