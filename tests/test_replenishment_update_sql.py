@@ -828,8 +828,8 @@ class ReplenishmentUpdateSqlTests(unittest.TestCase):
         sql = replenishment_update.REPLENISHMENT_RESULT_SQL
 
         self.assertIn("coalesce(r.sc_quantity_purchase_plan, 0) as sc_quantity_purchase_plan", sql)
-        self.assertIn("- local_quantity as pre_normal_replenish_need_qty", sql)
-        self.assertIn("- local_quantity as history_recovery_need_qty", sql)
+        self.assertIn("- local_quantity - oversea_valid_quantity - oversea_shipping_quantity as pre_normal_replenish_need_qty", sql)
+        self.assertIn("- local_quantity - oversea_valid_quantity - oversea_shipping_quantity as history_recovery_need_qty", sql)
         self.assertIn("support.arrival_inventory_qty", sql)
         self.assertIn("as normal_replenish_need_qty", sql)
         self.assertNotIn("- sc_quantity_purchase_plan as pre_normal_replenish_need_qty", sql)

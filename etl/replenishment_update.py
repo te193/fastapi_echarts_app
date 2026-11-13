@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from etl.replenishment_roles import role_case
 from etl.replenishment_manual_holds import manual_hold_condition
+from etl.replenishment_oversea_inventory import CREATE_SQL as CREATE_OVERSEA_SQL, sync_oversea_inventory
 
 from etl.dashboard_daily_update import (
     CREATE_LOG_TABLE_SQL,
@@ -45,6 +46,7 @@ DEFAULT_STEP_ORDER = [
     "supplier_moq_sync",
     "check_daily_snapshots",
     "salable_days_stat",
+    "oversea_inventory_sync",
     "replenishment_result",
     "moq_gating",
     "country_metrics",
@@ -382,6 +384,8 @@ create table if not exists etl_datasync_test.dashboard_pur_plan_replenish_data (
     sc_quantity_purchase_plan decimal(18,4) null,
     sc_quantity_local_qc decimal(18,4) null,
     local_quantity decimal(18,4) null,
+    oversea_valid_quantity decimal(18,4) null,
+    oversea_shipping_quantity decimal(18,4) null,
     r_180d_salable_days int null,
     r_90d_salable_days int null,
     r_30d_salable_days int null,
@@ -531,6 +535,7 @@ DDL_STATEMENTS = (
     CREATE_ORDER_PROFIT_SOURCE_SYNC_SQL,
     CREATE_SUPPLIER_MOQ_SYNC_SQL,
     CREATE_REPLENISHMENT_RESULT_SQL,
+    CREATE_OVERSEA_SQL,
     CREATE_COUNTRY_METRICS_SQL,
 )
 
@@ -1771,6 +1776,8 @@ from (
         coalesce(f.stock_up_num_price, 0) as stock_up_num_price,
         coalesce(f.afn_unsellable_quantity, 0) as afn_unsellable_quantity,
         coalesce(r.local_quantity, 0) as local_quantity,
+        coalesce(ov.oversea_valid_quantity, 0) as oversea_valid_quantity,
+        coalesce(ov.oversea_shipping_quantity, 0) as oversea_shipping_quantity,
         coalesce(r.sc_quantity_purchase_shipping, 0) as sc_quantity_purchase_shipping,
         coalesce(r.sc_quantity_purchase_plan, 0) as sc_quantity_purchase_plan,
         coalesce(r.sc_quantity_local_valid, 0) as sc_quantity_local_valid,
@@ -1928,7 +1935,7 @@ from (
         l.max_cg_price,
         l.max_cg_transport_costs,
         4 as pre_replenish_comp_months,
-        coalesce(f.available_total, 0) + coalesce(f.stock_up_num, 0) + coalesce(r.local_quantity, 0) as support_inventory_qty
+        coalesce(f.available_total, 0) + coalesce(f.stock_up_num, 0) + coalesce(r.local_quantity, 0) + coalesce(ov.oversea_valid_quantity, 0) + coalesce(ov.oversea_shipping_quantity, 0) as support_inventory_qty
     from tmp_pur_plan_candidate_keys c
     left join tmp_prod_perf_sku_metrics m
            on c.country_category = m.country_category
@@ -1950,6 +1957,11 @@ from (
            on c.country_category = r.country_category
           and c.seller_name_new = r.seller_name_new
           and c.seller_sku_adj = r.seller_sku_adj
+    left join etl_datasync_test.dashboard_replenishment_oversea_snapshot ov
+           on ov.snapshot_date = %(snapshot_date)s
+          and ov.country_category = c.country_category
+          and ov.seller_name_new = c.seller_name_new
+          and ov.seller_sku_adj = c.seller_sku_adj
     left join etl_datasync_test.dashboard_replenishment_listing_basic_sync l
            on c.country_category = l.country_category
           and c.seller_name_new = l.seller_name_new
@@ -1999,11 +2011,11 @@ select
     )
     - available_total
     - stock_up_num
-    - local_quantity as pre_normal_replenish_need_qty,
+    - local_quantity - oversea_valid_quantity - oversea_shipping_quantity as pre_normal_replenish_need_qty,
     hist_90d_instock_daily_sales * 120
     - available_total
     - stock_up_num
-    - local_quantity as history_recovery_need_qty,
+    - local_quantity - oversea_valid_quantity - oversea_shipping_quantity as history_recovery_need_qty,
     case
         when coalesce(max_cg_box_pcs, 0) > 0 then max_cg_box_pcs
         else 50
@@ -2572,7 +2584,7 @@ insert into etl_datasync_test.dashboard_pur_plan_replenish_data (
     support_replenish_level, support_replenish_level_sort,
     abcd_category, gp_margin_range, predict_abcd_category,
     fba_local_quantity, total, available_total, afn_fulfillable_quantity, stock_up_num, afn_unsellable_quantity,
-    sc_quantity_local_valid, sc_quantity_purchase_shipping, sc_quantity_purchase_plan, sc_quantity_local_qc, local_quantity,
+    sc_quantity_local_valid, sc_quantity_purchase_shipping, sc_quantity_purchase_plan, sc_quantity_local_qc, local_quantity, oversea_valid_quantity, oversea_shipping_quantity,
     r_180d_salable_days, r_90d_salable_days, r_30d_salable_days, r_14d_salable_days, r_7d_salable_days, r_3d_salable_days,
     sales_180d, sales_90d, final_sales_30d, final_sales_14d, final_sales_7d, final_sales_3d,
     amount_180d, amount_90d, amount_30d, amount_14d, amount_7d, amount_3d,
@@ -2618,7 +2630,7 @@ select
     final_purchase_lead_status as purchase_lead_status,
     case
         when final_inventory_support_days > 60 then '不会缺货'
-        when stock_up_num = 0 and local_quantity = 0 then '缺货未补货'
+        when stock_up_num = 0 and local_quantity = 0 and oversea_valid_quantity = 0 and oversea_shipping_quantity = 0 then '缺货未补货'
         else '缺货已补货'
     end as stockout_status,
     pre_daily_avg_sales,
@@ -2667,6 +2679,8 @@ select
     sc_quantity_purchase_plan,
     sc_quantity_local_qc,
     local_quantity,
+    oversea_valid_quantity,
+    oversea_shipping_quantity,
     r_180d_salable_days,
     r_90d_salable_days,
     result_r_30d_salable_days as r_30d_salable_days,
@@ -3245,6 +3259,7 @@ STEPS = {
         "etl_datasync_test.dashboard_replenishment_history_daily_sync",
         HISTORY_DAILY_COLUMNS,
     ),
+    "oversea_inventory_sync": ReplenishmentStep("oversea_inventory_sync", ()),
     "check_daily_snapshots": ReplenishmentStep("check_daily_snapshots", (CHECK_DAILY_SNAPSHOTS_SQL,)),
     "salable_days_stat": ReplenishmentStep("salable_days_stat", (DELETE_SALABLE_DAYS_SQL, INSERT_SALABLE_DAYS_SQL)),
     "replenishment_result": ReplenishmentStep(
@@ -3409,6 +3424,8 @@ def parse_steps(raw_steps: str) -> list[str]:
         # A partial rerun must not generate against a stale or absent clearance list.
         step_names = [name for name in step_names if name != "clearance_list_sync"]
         step_names.insert(step_names.index("replenishment_result"), "clearance_list_sync")
+        step_names = [name for name in step_names if name != "oversea_inventory_sync"]
+        step_names.insert(step_names.index("replenishment_result"), "oversea_inventory_sync")
     return step_names
 
 
@@ -3434,6 +3451,8 @@ def ensure_replenishment_columns(cursor, schemas: SchemaConfig) -> None:
             ("max_cg_delivery", "decimal(10,2) null", "max_cg_box_pcs"),
         ],
         "dashboard_pur_plan_replenish_data": [
+            ("oversea_valid_quantity", "decimal(18,4) null", "local_quantity"),
+            ("oversea_shipping_quantity", "decimal(18,4) null", "oversea_valid_quantity"),
             ("global_tags", "text null", "marketplace_concat"),
             ("r_180d_salable_days", "int null", "local_quantity"),
             ("sales_180d", "decimal(18,4) null", "r_3d_salable_days"),
@@ -3768,7 +3787,7 @@ def main() -> None:
         return
 
     conn = connect_target()
-    needs_source = any(isinstance(STEPS[step_name], SourceLoadStep) for step_name in step_names)
+    needs_source = any(isinstance(STEPS[name], SourceLoadStep) or name == "oversea_inventory_sync" for name in step_names)
     source_conn = connect_source() if needs_source else None
     try:
         if not args.skip_ddl:
@@ -3776,7 +3795,9 @@ def main() -> None:
             print("[success] ensure_tables")
         for step_name in step_names:
             step = STEPS[step_name]
-            if isinstance(step, SourceLoadStep):
+            if step_name == "oversea_inventory_sync":
+                sync_oversea_inventory(conn, source_conn, schemas, params)
+            elif isinstance(step, SourceLoadStep):
                 if source_conn is None:
                     raise RuntimeError("Source connection is required for listing_basic_sync")
                 if step.name == "history_daily_sync":

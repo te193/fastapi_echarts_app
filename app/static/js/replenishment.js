@@ -75,7 +75,7 @@
     LEVEL_HELP[level] = [
       ['需补货且当前可售天数≤35天。', '需补货且35天<当前可售天数≤65天。', '需补货且当前可售天数>65天。'][index],
       '分层依据：FBA严格可售库存 ÷ 当前加权日销，不计在途和本地库存，不扣采购交期。',
-      '补货数量、箱数及货值维持原计算。合并组缺少可靠可售口径时保留原组层级，需结合明细核查。'
+      '采购库存池包含FBA可用及在途、本地库存池、海外仓可用及在途；按原交期、需求和箱规规则计算补货量。合并组缺少可靠可售口径时保留原组层级。'
     ];
   });
   var text = {
@@ -957,7 +957,7 @@
       columnDefs: [
         { headerName: text.level, field: "level", pinned: "left", width: 138, minWidth: 132, maxWidth: 190, sort: colSort("level"), cellClass: 'replenishment-level-cell', tooltipField: 'level', cellRenderer: renderReplenishmentLevelCell },
         { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
-        { headerName: '总库存可支撑天数', field: 'support_days', colId: 'total_support_days', width: 174, sortable: false, type: 'numericColumn', headerTooltip: '沿用原库存可支撑天数字段，包含原口径的可用、在途及本地库存池；与当前FBA可售天数对照，不改变分层或补货量。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
+        { headerName: '总库存可支撑天数', field: 'support_days', colId: 'total_support_days', width: 174, sortable: false, type: 'numericColumn', headerTooltip: '总库存可支撑天数＝采购库存池÷补货加权日销；包含FBA可用、FBA在途、本地库存池、海外仓可用及海外仓在途。历史快照按当时已采集范围展示。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
@@ -983,6 +983,8 @@
         { headerName: "FBA可售库存（件）", field: "afn_fulfillable_quantity", width: 152, type: "numericColumn", sort: colSort("afn_fulfillable_quantity"), headerTooltip: "当前链接的FBA可售库存，与当前可售天数使用同一可售库存口径。", cellRenderer: function (params) { return params.value == null ? "—" : formatNumber(params.value, 0); } },
         numberColumn(text.inTransit, "stock_up_num", 104, 0),
         numberColumn(text.local, "local_quantity", 104, 0),
+        { headerName: "海外仓可用（件）", field: "oversea_valid_quantity", width: 154, type: "numericColumn", sort: colSort("oversea_valid_quantity"), headerTooltip: "纳入补货采购库存池，与FBA在途及本地库存分开计算；旧快照未采集时显示—。", cellRenderer: function (params) { return params.value == null ? "—" : formatNumber(params.value, 0); } },
+        { headerName: "海外仓在途（件）", field: "oversea_shipping_quantity", width: 154, type: "numericColumn", sort: colSort("oversea_shipping_quantity"), headerTooltip: "纳入补货采购库存池，与FBA在途及本地库存分开计算；旧快照未采集时显示—。", cellRenderer: function (params) { return params.value == null ? "—" : formatNumber(params.value, 0); } },
         numberColumn(text.purchasePlan, "purchase_plan_quantity", 118, 0),
         numberColumn(text.sales30d, "sales_30d", 110, 0),
         numberColumn(text.needQty, "need_qty", 120, 2),

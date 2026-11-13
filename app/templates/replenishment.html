@@ -7,7 +7,7 @@
 {% block content %}
 <header class="hero hero-compact">
   <h1>&#34917;&#36135;&#35745;&#21010;</h1>
-  <p class="period-hint">需补货商品按FBA当前可售天数分层；补货数量维持原口径。总库存／交期仅作采购参考。</p>
+  <p class="period-hint">需补货商品按FBA当前可售天数分层；补货量结合FBA、本地及海外仓库存计算。</p>
 </header>
 
 <section class="panel filters-panel">
@@ -261,6 +261,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261113fbasalable1"></script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261113oversea1"></script>
 <script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20260727stagefilters1"></script>
 {% endblock %}
