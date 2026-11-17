@@ -661,7 +661,7 @@ left join (
           and r0.seller_name_new = p0.seller_name_new
           and r0.seller_sku_adj = p0.seller_sku_adj
     where p0.cur_date = %(snapshot_date)s
-      and p0.support_replenish_level_sort in (1, 2, 3)
+      and p0.support_replenish_level_sort in (1, 2, 3, 9)
     group by p0.cur_date, p0.country_category, p0.seller_name_new, p0.seller_sku_adj
 ) r
        on r.cur_date = p.cur_date
@@ -694,7 +694,7 @@ left join (
      and pp0.seller_name_norm = p0.seller_name_new
      and pp0.msku = p0.seller_sku_adj
     where p0.cur_date = %(snapshot_date)s
-      and p0.support_replenish_level_sort in (1, 2, 3)
+      and p0.support_replenish_level_sort in (1, 2, 3, 9)
     group by p0.cur_date, p0.country_category, p0.seller_name_new, p0.seller_sku_adj
 ) pp
        on pp.cur_date = p.cur_date
@@ -752,7 +752,7 @@ left join (
          and pp1.seller_name_norm = p1.seller_name_new
          and pp1.msku = p1.seller_sku_adj
         where p1.cur_date = %(snapshot_date)s
-          and p1.support_replenish_level_sort in (1, 2, 3)
+          and p1.support_replenish_level_sort in (1, 2, 3, 9)
         group by p1.cur_date, p1.country_category, p1.seller_name_new, p1.seller_sku_adj
     ) pp
       on pp.cur_date = p0.cur_date
@@ -760,7 +760,7 @@ left join (
      and pp.seller_name_new = p0.seller_name_new
      and pp.seller_sku_adj = p0.seller_sku_adj
     where p0.cur_date = %(snapshot_date)s
-      and p0.support_replenish_level_sort in (1, 2, 3)
+      and p0.support_replenish_level_sort in (1, 2, 3, 9)
     group by p0.cur_date, p0.country_category, p0.seller_name_new, p0.seller_sku_adj
 ) sp
        on sp.cur_date = p.cur_date
@@ -873,7 +873,7 @@ left join (
          and pp1.seller_name_norm = p1.seller_name_new
          and pp1.msku = p1.seller_sku_adj
         where p1.cur_date = %(snapshot_date)s
-          and p1.support_replenish_level_sort in (1, 2, 3)
+          and p1.support_replenish_level_sort in (1, 2, 3, 9)
         group by p1.cur_date, p1.country_category, p1.seller_name_new, p1.seller_sku_adj
     ) pp
       on pp.cur_date = p0.cur_date
@@ -881,7 +881,7 @@ left join (
      and pp.seller_name_new = p0.seller_name_new
      and pp.seller_sku_adj = p0.seller_sku_adj
     where p0.cur_date = %(snapshot_date)s
-      and p0.support_replenish_level_sort in (1, 2, 3)
+      and p0.support_replenish_level_sort in (1, 2, 3, 9)
       and (
             (
                 coalesce(it.shipment_time, it.source_create_time) >= p0.cur_date
@@ -900,7 +900,7 @@ left join (
       and sd.seller_name_new = p.seller_name_new
       and sd.seller_sku_adj = p.seller_sku_adj
 where p.cur_date = %(snapshot_date)s
-  and p.support_replenish_level_sort in (1, 2, 3);
+  and p.support_replenish_level_sort in (1, 2, 3, 9);
 """
 
 DELETE_DETAIL_SQL = """
@@ -996,7 +996,7 @@ join dashboard_tracking_purchase_plan_sync pp
  and pp.seller_name_norm = p.seller_name_new
  and pp.msku = p.seller_sku_adj
 where p.cur_date = %(snapshot_date)s
-  and p.support_replenish_level_sort in (1, 2, 3);
+  and p.support_replenish_level_sort in (1, 2, 3, 9);
 """
 
 
@@ -1074,7 +1074,7 @@ left join (
      and pp0.seller_name_norm = p0.seller_name_new
      and pp0.msku = p0.seller_sku_adj
     where p0.cur_date = %(snapshot_date)s
-      and p0.support_replenish_level_sort in (1, 2, 3)
+      and p0.support_replenish_level_sort in (1, 2, 3, 9)
     group by p0.cur_date, p0.country_category, p0.seller_name_new, p0.seller_sku_adj
 ) pp
   on pp.cur_date = p.cur_date
@@ -1082,7 +1082,7 @@ left join (
  and pp.seller_name_new = p.seller_name_new
  and pp.seller_sku_adj = p.seller_sku_adj
 where p.cur_date = %(snapshot_date)s
-  and p.support_replenish_level_sort in (1, 2, 3);
+  and p.support_replenish_level_sort in (1, 2, 3, 9);
 """
 
 
@@ -1180,7 +1180,7 @@ left join (
      and pp0.seller_name_norm = p0.seller_name_new
      and pp0.msku = p0.seller_sku_adj
     where p0.cur_date = %(snapshot_date)s
-      and p0.support_replenish_level_sort in (1, 2, 3)
+      and p0.support_replenish_level_sort in (1, 2, 3, 9)
     group by p0.cur_date, p0.country_category, p0.seller_name_new, p0.seller_sku_adj
 ) pp
   on pp.cur_date = p.cur_date
@@ -1188,7 +1188,7 @@ left join (
  and pp.seller_name_new = p.seller_name_new
  and pp.seller_sku_adj = p.seller_sku_adj
 where p.cur_date = %(snapshot_date)s
-  and p.support_replenish_level_sort in (1, 2, 3)
+  and p.support_replenish_level_sort in (1, 2, 3, 9)
   and (
         (
             coalesce(it.shipment_time, it.source_create_time) >= p.cur_date

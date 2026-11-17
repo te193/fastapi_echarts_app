@@ -1,0 +1,19 @@
+{
+  "id": "wzzx-relocation-202701",
+  "enabled": true,
+  "supplier_id": 5562,
+  "supplier_name": "温州中信电子科技有限公司",
+  "start": "2026-12-01",
+  "end": "2026-12-05",
+  "normal_order_cutoff": "2027-02-19",
+  "items": [
+    {"sku":"GQ0422b","store":"QICE","msku":"WO-29FQ-XVQ0","asin":"B0BFB7GJ9Q","country":"欧洲站"},
+    {"sku":"GQ091f","store":"QINGLEE","msku":"QL0061g","asin":"B0B6B8T11F","country":"欧洲站"},
+    {"sku":"GQ091b","store":"QINGLEE","msku":"QL0061b","asin":"B09VKTGGXQ","country":"欧洲站"},
+    {"sku":"GQ091c","store":"QINGLEE","msku":"QL0061c","asin":"B09ZYD6DYM","country":"欧洲站"},
+    {"sku":"GQ091g","store":"QINGLEE","msku":"QL0061i","asin":"B0BD53NF51","country":"欧洲站"},
+    {"sku":"GQ0396c","store":"QICE","msku":"QC019a","asin":"B0BGSC2FF2","country":"欧洲站"},
+    {"sku":"GQ0422c","store":"QICE","msku":"28-7D6N-N671","asin":"B0BFB6CXLZ","country":"欧洲站"},
+    {"sku":"GQ0561a","store":"yuanyee","msku":"YY068a","asin":"B0BRRC68MQ","country":"欧洲站"}
+  ]
+}

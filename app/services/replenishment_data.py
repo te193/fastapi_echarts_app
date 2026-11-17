@@ -22,6 +22,7 @@ LEVEL_ALL = "\u5168\u90e8"
 LEVEL_URGENT = "\u7d27\u6025\u8865\u8d27"
 LEVEL_SUGGESTED = "\u5efa\u8bae\u8865\u8d27"
 LEVEL_PLANNED = "\u8ba1\u5212\u8865\u8d27"
+LEVEL_ADVANCE = "提前补货"
 LEVEL_SUFFICIENT = "\u5e93\u5b58\u5145\u8db3"
 LEVEL_ZERO_SALES = "\u65e5\u9500\u4e3a0"
 LEVEL_HISTORY_RECOVERY = "\u5386\u53f2\u515c\u5e95"
@@ -47,7 +48,7 @@ FLOW_EXIT = "\u9000\u51fa"
 FLOW_STAY = "\u4fdd\u6301"
 FLOW_ALL = "all"
 FLOW_ENTRY_LABEL = "\u65e0\u8bb0\u5f55"
-REPLENISHMENT_ACTIVE_LEVELS = {LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED}
+REPLENISHMENT_ACTIVE_LEVELS = {LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED, LEVEL_ADVANCE}
 REPLENISHMENT_PASSIVE_LEVELS = {LEVEL_SUFFICIENT, LEVEL_ZERO_SALES, '可售紧张，暂不新增补货'}
 CLEARANCE_BLOCK_REASON = "清货名单，禁止补货"
 CLEARANCE_ZERO_COLUMNS = (
@@ -66,6 +67,7 @@ FLOW_LEVEL_ORDER = {
     LEVEL_HISTORY_RECOVERY: 6,
     LEVEL_BELOW_MOQ: 7,
     LEVEL_UNKNOWN: 8,
+    LEVEL_ADVANCE: 9,
     FLOW_ENTRY_LABEL: 99,
 }
 PRODUCT_CATEGORY_SQL_COLUMNS = {
@@ -915,6 +917,7 @@ class ReplenishmentDataService:
                 {"key": LEVEL_URGENT, "label": LEVEL_URGENT},
                 {"key": LEVEL_SUGGESTED, "label": LEVEL_SUGGESTED},
                 {"key": LEVEL_PLANNED, "label": LEVEL_PLANNED},
+                {"key": LEVEL_ADVANCE, "label": LEVEL_ADVANCE},
                 {"key": LEVEL_SUFFICIENT, "label": LEVEL_SUFFICIENT},
                 {"key": LEVEL_ZERO_SALES, "label": LEVEL_ZERO_SALES},
                 {"key": LEVEL_HISTORY_RECOVERY, "label": LEVEL_HISTORY_RECOVERY},
@@ -1121,7 +1124,7 @@ class ReplenishmentDataService:
 
     def _calc_pool_condition(self, prefix: str = "") -> str:
         return (
-            f"{prefix}support_replenish_level_sort in (1, 2, 3) "
+            f"{prefix}support_replenish_level_sort in (1, 2, 3, 9) "
             f"and coalesce({prefix}moq_status, '') <> 'below_minimum' "
             f"and not (coalesce({prefix}asin_merge_flag, 0) = 1 "
             f"and coalesce({prefix}replenish_qty, 0) = 0)"
@@ -1217,6 +1220,7 @@ class ReplenishmentDataService:
         prefix = f"{alias}." if alias else ""
         return (
             f"case when {prefix}moq_status = 'below_minimum' then %(level_below_moq)s "
+            f"when {prefix}replenish_block_reason='搬厂提前补货' and {prefix}replenish_qty>0 then '提前补货' "
             f"when {self._history_recovery_display_condition(alias)} "
             f"then %(level_history_recovery)s else {prefix}support_replenish_level end"
         )
@@ -1225,6 +1229,7 @@ class ReplenishmentDataService:
         prefix = f"{alias}." if alias else ""
         return (
             f"case when {prefix}moq_status = 'below_minimum' then 7 "
+            f"when {prefix}replenish_block_reason='搬厂提前补货' and {prefix}replenish_qty>0 then 9 "
             f"when {self._history_recovery_display_condition(alias)} "
             f"then 6 else {prefix}support_replenish_level_sort end"
         )

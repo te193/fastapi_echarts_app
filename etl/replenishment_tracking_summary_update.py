@@ -453,7 +453,7 @@ with base as (
         end as tracking_sku
     from dashboard_pur_plan_replenish_data d
     where cur_date <= %(cutoff_date)s
-      and support_replenish_level_sort in (1, 2, 3)
+      and support_replenish_level_sort in (1, 2, 3, 9)
 ),
 agg as (
     select
@@ -1222,7 +1222,7 @@ with level_base as (
         b.cur_date
     from dashboard_pur_plan_replenish_data b
     where b.cur_date <= %(cutoff_date)s
-      and b.support_replenish_level_sort in (1, 2, 3)
+      and b.support_replenish_level_sort in (1, 2, 3, 9)
 ),
 level_agg as (
     select

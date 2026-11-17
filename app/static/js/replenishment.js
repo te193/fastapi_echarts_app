@@ -65,12 +65,15 @@
     "\u9000\u51fa = \u4e0a\u671f\u5728\u7d27\u6025/\u5efa\u8bae/\u8ba1\u5212\u8865\u8d27\u4e09\u5c42\uff0c\u4eca\u5929\u8f6c\u5230\u5e93\u5b58\u5145\u8db3\u6216\u65e5\u9500\u4e3a0\u7684 MSKU\u3002",
     "\u65b0\u589e = \u4e0a\u671f\u5728\u5e93\u5b58\u5145\u8db3\u6216\u65e5\u9500\u4e3a0\uff0c\u4eca\u5929\u8fdb\u5165\u7d27\u6025/\u5efa\u8bae/\u8ba1\u5212\u8865\u8d27\u4e09\u5c42\u7684 MSKU\u3002"
   ];
+  FLOW_HELP[4] = '退出：上期在紧急、建议、计划或提前补货，本期转到库存充足或日销为0等基础池。';
+  FLOW_HELP[5] = '新增：上期在基础池，本期进入紧急、建议、计划或提前补货。';
   var DAILY_SALES_HELP = [
     "\u65e5\u9500\u53e3\u5f84\uff1a\u65b0\u54c1 = 3\u5929\u65e5\u9500 * 0.5 + 7\u5929\u65e5\u9500 * 0.5\uff1b\u8001\u54c1 = 7\u5929\u65e5\u9500 * 0.6 + 14\u5929\u65e5\u9500 * 0.2 + 30\u5929\u65e5\u9500 * 0.2\u3002",
     "\u5468\u671f\u65e5\u9500 = \u5468\u671f\u9500\u91cf / \u5468\u671f\u53ef\u552e\u5929\u6570\uff1b\u5f53\u53ef\u552e\u5929\u6570\u4e0d\u8db3\u65f6\uff0c\u4f1a\u7ed3\u540830\u5929\u65e5\u9500\u505a\u5e73\u6ed1\uff0c\u907f\u514d\u77ed\u5468\u671f\u7f3a\u8d27\u5bfc\u81f4\u65e5\u9500\u88ab\u653e\u5927\u3002",
     "\u5386\u53f290\u5929\u6709\u8d27\u65e5\u9500\u53ea\u7528\u4e8e\u8865\u8d27\u6570\u91cf\u515c\u5e95\u6807\u8bb0\uff0c\u4e0d\u53c2\u4e0e\u5e93\u5b58\u652f\u6491\u5929\u6570\u548c\u5206\u5c42\u5224\u65ad\u3002"
   ];
   LEVEL_HELP['可售紧张，暂不新增补货'] = ['原层级为库存充足，原补货量为0，FBA当前可售库存÷当前加权日销≤35天。', '核对到货或发货进度，不新增采购。原紧急、建议、计划、日销为0、历史兜底及MOQ规则保持原样。'];
+  LEVEL_HELP['提前补货'] = ['温州中信搬厂备货：2026年12月1—5日，对已确认名单提前下一次正常补货。', '按当日库存、日销及固定的原预计下单日期重算，沿用箱规和MOQ；已有采购任务时暂缓新增建议。', '库存天数和采购交期仍显示实际值；本提示不代表已经下单。'];
   [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].forEach(function (level, index) {
     LEVEL_HELP[level] = [
       ['需补货且当前可售天数≤35天。', '需补货且35天<当前可售天数≤65天。', '需补货且当前可售天数>65天。'][index],
@@ -414,7 +417,7 @@
   function renderSummary(payload) {
     var s = payload.summary || {};
     var cards = [
-      [text.replenishSku, formatNumber(s.calc_msku_count), "primary", "\u8865", "\u7d27\u6025/\u5efa\u8bae/\u8ba1\u5212\u4e09\u5c42\u5408\u8ba1"],
+      [text.replenishSku, formatNumber(s.calc_msku_count), "primary", "\u8865", "紧急/建议/计划/提前补货合计"],
       [text.replenishQty, formatNumber(s.replenish_qty), "quantity", "\u6570", "\u6309\u7bb1\u89c4\u6574\u540e\u7684\u8865\u8d27\u603b\u6570"],
       [text.replenishValue, formatCurrency(s.replenish_cost), "value", "\u00a5", "\u6309\u91c7\u8d2d\u4ef7\u805a\u5408"],
       [text.skuCount, formatNumber(s.all_msku_count || s.sku_count), "context", "\u603b", "\u53c2\u4e0e\u8865\u8d27\u6d4b\u7b97"],
@@ -438,9 +441,9 @@
       elements.layerVizGrid.innerHTML = "";
       return;
     }
-    var actionRows = rows.filter(function (row) { return Number(row.sort || 0) <= 3; });
+    var actionRows = rows.filter(function (row) { return [1, 2, 3, 9].indexOf(Number(row.sort)) >= 0; });
     var passiveRows = rows.filter(function (row) {
-      return Number(row.sort || 0) > 3 && Number(row.sort || 0) !== 7 && row.level !== LEVEL_BELOW_MOQ;
+      return Number(row.sort || 0) > 3 && Number(row.sort || 0) !== 7 && Number(row.sort || 0) !== 9 && row.level !== LEVEL_BELOW_MOQ;
     });
     var maxQty = actionRows.reduce(function (max, row) {
       return Math.max(max, Number(row.replenish_qty || 0));

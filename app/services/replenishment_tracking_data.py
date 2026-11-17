@@ -300,7 +300,7 @@ class ReplenishmentTrackingService:
         clauses = [
             "s.snapshot_date = %(snapshot_date)s",
             "s.tracking_window_days = %(tracking_window_days)s",
-            "s.replenishment_level_sort in (1, 2, 3)",
+            "s.replenishment_level_sort in (1, 2, 3, 9)",
         ]
         params: dict[str, Any] = {"snapshot_date": snapshot_date, "tracking_window_days": tracking_window_days}
         if level and level != "all":
@@ -335,7 +335,7 @@ class ReplenishmentTrackingService:
                 f"""
                 select
                     count(*) as msku_count,
-                    sum(case when replenishment_level_sort in (1, 2, 3) then 1 else 0 end) as active_msku_count,
+                    sum(case when replenishment_level_sort in (1, 2, 3, 9) then 1 else 0 end) as active_msku_count,
                     sum(coalesce(replenishment_qty, 0)) as replenishment_qty,
                     sum(coalesce(replenishment_value, 0)) as replenishment_value,
                     sum(case when purchase_planned_flag = 1 then 1 else 0 end) as purchase_planned_msku_count,

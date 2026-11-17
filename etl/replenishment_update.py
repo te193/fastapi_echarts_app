@@ -3475,6 +3475,8 @@ def ensure_tables(conn, schemas: SchemaConfig) -> None:
             cursor.execute(render_replenishment_sql(statement, schemas))
         ensure_replenishment_columns(cursor, schemas)
         ensure_product_daily_replenishment_index(cursor, schemas)
+        from etl.replenishment_advance import ensure_tables as ensure_advance_tables
+        ensure_advance_tables(cursor, schemas.target_schema)
     conn.commit()
 
 
@@ -3646,6 +3648,11 @@ def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, param
     started_at = datetime.now()
     affected_rows = 0
     try:
+        advance_context = None
+        if step.name == "replenishment_result":
+            from etl.replenishment_advance import prepare_campaign, apply_campaign
+            # Resolve active-campaign source evidence before replacing results.
+            advance_context = prepare_campaign(params['snapshot_date'], schemas)
         with conn.cursor() as cursor:
             statements = (
                 build_replenishment_result_statements(schemas)
@@ -3656,6 +3663,9 @@ def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, param
                 cursor.execute(statement, params)
                 if statement.lstrip().lower().startswith(("insert", "delete")):
                     affected_rows += max(cursor.rowcount, 0)
+            if advance_context is not None:
+                advance_rows = apply_campaign(conn, schemas, params['snapshot_date'], prepared=advance_context)
+                print(f"[success] advance_replenishment: affected_rows={advance_rows}")
             conn.commit()
         if step.name == "replenishment_result":
             try:

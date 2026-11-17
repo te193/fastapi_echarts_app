@@ -3,6 +3,22 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const vm = require('node:vm');
 
+test('advance demand is rendered in the action panel, not the passive pool', () => {
+  const source = readFileSync('app/static/js/replenishment.js', 'utf8');
+  const fn = source.slice(source.indexOf('  function renderLayerViz('), source.indexOf('  function renderLevelHelp('));
+  const context = {elements:{layerVizGrid:{innerHTML:'',querySelectorAll:()=>[]}},state:{},text:{},LEVEL_BELOW_MOQ:'低于最小起订量',
+    app:{escapeHtml:String},formatNumber:String,formatCurrency:String,
+    layerGlyph:()=>'',renderFlowChips:()=>'',renderLevelHelp:()=>'',renderCategoryMix:()=>'',renderFlowMetrics:()=>'',renderFlowSummary:()=>''};
+  vm.createContext(context);
+  vm.runInContext(fn,context);
+  context.renderLayerViz({summary:{},level_summary:[{sort:9,level:'提前补货',sku_count:1,replenish_qty:300,replenish_cost:600}]});
+  const html=context.elements.layerVizGrid.innerHTML;
+  const action=html.slice(0,html.indexOf('replenish-pool-panel'));
+  assert.ok(action.includes('提前补货'));
+  assert.ok(action.includes('300'));
+  assert.ok(!html.slice(html.indexOf('replenish-pool-panel')).includes('pool-chip-title">提前补货'));
+});
+
 test('a failed older request cannot replace the newly selected page', async () => {
   const source = readFileSync('app/static/js/replenishment.js', 'utf8');
   const render = source.slice(source.indexOf('  function render() {'), source.indexOf('  function populateFilters()'));

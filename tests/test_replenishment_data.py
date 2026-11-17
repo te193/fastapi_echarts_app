@@ -1040,7 +1040,7 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
 
         condition = service._calc_pool_condition()
 
-        self.assertIn("support_replenish_level_sort in (1, 2, 3)", condition)
+        self.assertIn("support_replenish_level_sort in (1, 2, 3, 9)", condition)
         self.assertIn("coalesce(moq_status, '') <> 'below_minimum'", condition)
         self.assertIn("asin_merge_flag", condition)
         self.assertIn("replenish_qty", condition)
