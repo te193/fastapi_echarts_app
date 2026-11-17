@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from datetime import date, datetime, timedelta
 
 from etl.dashboard_daily_update import connect_source, connect_target, parse_day
@@ -1439,6 +1440,28 @@ def sync_qc_orders(target_conn, source_conn, cutoff_date: date, batch_size: int 
     )
 
 
+def materialize_tracking_latest_rows(sql: str) -> str:
+    # Reuse the role-enriched latest rows in the final projection and ETA query.
+    # Leave document aggregation and its existing GROUP_CONCAT ordering intact.
+    optimized, count = re.subn(
+        r"\bselect(?=\s+(?:l\.country_category|%\(cutoff_date\)s))",
+        "select /*+ NO_MERGE(l) */",
+        sql,
+    )
+    if count != 2:
+        raise RuntimeError("tracking latest-row references changed; review materialization hints")
+    return optimized
+
+
+def materialize_tracking_level_history(sql: str) -> str:
+    # SET_VAR is restored by MySQL after this statement, including on failure.
+    return sql.replace(
+        "insert into",
+        "insert /*+ SET_VAR(optimizer_switch='derived_merge=off') */ into",
+        1,
+    )
+
+
 def refresh_summary(conn, cutoff_date: date, source_conn=None) -> dict[str, int]:
     tracking_source_rows = {
         "purchase_source_rows": 0,
@@ -1462,10 +1485,10 @@ def refresh_summary(conn, cutoff_date: date, source_conn=None) -> dict[str, int]
         ensure_level_history_columns(cursor)
         cursor.execute(DELETE_LEVEL_HISTORY_SQL, params)
         cursor.execute(DELETE_SUMMARY_SQL, params)
-        cursor.execute(INSERT_SUMMARY_SQL, params)
+        cursor.execute(materialize_tracking_latest_rows(INSERT_SUMMARY_SQL), params)
         summary_rows = max(cursor.rowcount, 0)
         cursor.execute(UPDATE_QC_PASSED_NODE_SQL, params)
-        cursor.execute(INSERT_LEVEL_HISTORY_SQL, params)
+        cursor.execute(materialize_tracking_level_history(INSERT_LEVEL_HISTORY_SQL), params)
         level_history_rows = max(cursor.rowcount, 0)
     conn.commit()
     return {

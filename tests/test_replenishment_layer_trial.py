@@ -10,12 +10,22 @@ def evaluate(**changes):
     fields=dict(afn_fulfillable_quantity=2,daily_avg_sales=1,asin_merge_flag=0,
         moq_status='met',executable_replenish_qty=0,calculated_replenish_qty=0,
         replenish_qty=0,support_replenish_level_sort=4,support_replenish_level='库存充足',
-        history_recovery_flag=0,replenish_block_reason='',max_cg_box_pcs=50)
+        history_recovery_flag=0,replenish_block_reason='',max_cg_box_pcs=50,
+        cur_date='2026-11-16',country_category='EU',max_asin='ASIN',
+        group_fulfillable_quantity=None,group_daily_avg_sales=None)
     fields.update(changes)
     s=ReplenishmentLayerTrialService()
     sql='select '+s._display_level_expr('r')+' from (select '+', '.join(':'+k+' as '+k for k in fields)+') r'
     sql=re.sub(r'%\((\w+)\)s',r':\1',sql)
     with sqlite3.connect(':memory:') as c:
+        c.create_function('concat', -1, lambda *args: ''.join(str(x) for x in args))
+        c.executescript('''create table dashboard_pur_plan_replenish_data (
+            cur_date text, country_category text, max_asin text, seller_name_new text,
+            seller_sku_adj text, asin_merge_flag integer, afn_fulfillable_quantity real,
+            inventory_support_days real);
+            create table dashboard_inventory_daily_snapshot (
+            snapshot_date text, country_category text, seller_name_new text,
+            seller_sku_adj text, afn_fulfillable_quantity real);''')
         return c.execute(sql,{**s._with_display_level_params({}),**fields}).fetchone()[0]
 
 @pytest.mark.parametrize('qty,daily,expected',[(0,1,TIGHT),(35,1,TIGHT),(35.0001,1,'库存充足'),

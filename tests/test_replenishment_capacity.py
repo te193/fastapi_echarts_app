@@ -6,6 +6,8 @@ from unittest.mock import Mock, MagicMock, patch
 
 import pymysql
 import pytest
+from threading import Event
+from time import monotonic
 from openpyxl import load_workbook
 
 from app import main
@@ -14,6 +16,40 @@ from app.services.replenishment_capacity import (
 )
 
 DAY = date(2026, 10, 14)
+
+
+def test_slow_capacity_source_cannot_block_replenishment_or_modify_quantities():
+    release, started, finished = Event(), Event(), Event()
+    service = ReplenishmentCapacityService(Mock(), load_timeout=0.05)
+    def slow_load(*_):
+        started.set()
+        try:
+            assert release.wait(3)
+            return sources()
+        finally:
+            finished.set()
+    service._load = slow_load
+    row = dict(country='欧洲站', store='shop', msku='msku', replenish_qty=20,
+               replenish_box_qty=2, replenish_cost=100)
+    before = monotonic()
+    try:
+        service.enrich([row], DAY, demand_rows=[deepcopy(row)])
+        assert started.is_set()
+        assert monotonic()-before < 1
+        assert row['replenish_qty'] == 20
+        assert row['replenish_box_qty'] == 2
+        assert row['replenish_cost'] == 100
+        assert row['capacity_status'] == 'plan_unknown'
+        assert '超时' in row['capacity_tooltip']
+        timed_out = deepcopy(row)
+    finally:
+        release.set()
+        assert finished.wait(3)
+    # A late source response must never write into an already returned page.
+    assert row == timed_out
+    service._load = Mock(return_value=sources())
+    service.enrich([row], DAY, demand_rows=[])
+    assert '超时' not in row['capacity_tooltip']
 
 
 def test_capacity_sources_are_scanned_once_for_many_distinct_products():

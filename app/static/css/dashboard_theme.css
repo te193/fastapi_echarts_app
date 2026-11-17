@@ -1,0 +1,136 @@
+/* Keep the source artwork at its design dimensions so that shadows, blur,
+   pixel spacing and neon stroke widths all scale together. */
+.theme-stage {
+  --switch-scale: .14;
+  flex: none;
+  width: calc(640px * var(--switch-scale));
+  height: calc(276px * var(--switch-scale));
+  position: relative;
+  isolation: isolate;
+  align-self: center;
+  justify-self: end;
+  margin-inline-start: auto;
+  z-index: 0;
+}
+.theme-scene {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 640px;
+  height: 276px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: top left;
+  transform: scale(var(--switch-scale));
+}
+header.hero:has(.theme-stage) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+header:has(.theme-stage) { flex-wrap: wrap; }
+#dashboardThemeSwitch:focus-visible { outline: 8px solid #2e84df; outline-offset: 10px; }
+@media (max-width: 720px) {
+  .theme-stage { --switch-scale: .13; }
+  body[data-page="replenishment"] header.hero:has(.theme-stage) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 12px;
+  }
+  body[data-page="replenishment"] .hero .theme-stage { grid-area: 1 / 2; }
+  body[data-page="replenishment"] .hero .period-hint { grid-column: 1 / -1; margin: 0; }
+}
+
+/* warm glow that blooms at the top centre in the light state */
+.theme-warmth {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(255, 205, 110, 0.25), transparent 70%);
+  opacity: 0;
+}
+#dashboardThemeSwitch {
+  position: relative;
+  width: 640px;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  aspect-ratio: 2.32;
+  border-radius: 999px;
+  cursor: pointer;
+  outline: none;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* coloured light leaking out of the knob, spilling on track + background */
+.theme-glow {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(10px);
+  /* Let the spill fade into the header within its existing padding. */
+  mask-image: radial-gradient(ellipse 38% 31%, #000 10%, transparent 82%);
+  opacity: .62;
+}
+.theme-knob {
+  position: absolute;
+  border-radius: 33.5%;
+  overflow: hidden;
+  backdrop-filter: blur(7px) saturate(1.25);
+  -webkit-backdrop-filter: blur(7px) saturate(1.25);
+  will-change: transform;
+}
+.theme-knob canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+/* one continuous neon band that wraps a corner of the knob and slowly travels */
+.theme-neon {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.theme-neon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.theme-neon path {
+  fill: none;
+  stroke-linecap: round;
+}
+.theme-neonHalo { filter: blur(3px); }
+
+/* Blend the live dashboard with its dark palette on a non-interactive layer.
+   Only its opacity changes during a slide; no page snapshot or DOM restyling. */
+.dashboard-theme-palette { display: none; }
+
+@media screen and (forced-colors: none) {
+  .dashboard-theme-palette {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1000000;
+    pointer-events: none;
+    backdrop-filter: invert(.92) hue-rotate(180deg);
+    opacity: 0;
+    will-change: opacity;
+  }
+  html[data-theme="dark"] .dashboard-theme-palette { opacity: 1; }
+  html[data-theme="dark"] :is(video, img:not([aria-hidden="true"])) {
+    filter: invert(1) hue-rotate(180deg);
+  }
+
+  /* Browser top-layer dialogs paint above the dashboard overlay. */
+  html[data-theme="dark"] dialog:modal { filter: invert(.92) hue-rotate(180deg); }
+  html[data-theme="dark"] dialog:modal::backdrop { background: rgb(5 12 23 / 62%); }
+}
+
+@media print {
+  .theme-stage { display: none; }
+}

@@ -27,7 +27,8 @@ def fingerprint_sql(rows_sql, *, columns=BUSINESS_COLUMNS,
         part = f'conv(substring(row_sha,{index * 16 + 1},16),16,10)'
         parts.append(f'sum(cast({part} as decimal(65,0))) as hash_sum_{index}')
         parts.append(f'bit_xor(cast({part} as unsigned)) as hash_xor_{index}')
-    return f'''select dt_date,count(*) as row_count,{','.join(parts)}
+    # Preserve all eight accumulators while computing the JSON/SHA row once.
+    return f'''select /*+ NO_MERGE(fingerprint_rows) */ dt_date,count(*) as row_count,{','.join(parts)}
         from (
             select dt_date,sha2(cast(json_array({','.join(values)}) as char character set utf8mb4),256) as row_sha
             from ({rows_sql.strip().rstrip(';')}) product_rows

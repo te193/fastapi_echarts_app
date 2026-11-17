@@ -121,6 +121,8 @@ def iter_products(conn, cutoff):
     # Start from inventory, never the old return pool or business-report coverage.
     # Indexed per-product reads avoid sorting millions of combined historical rows.
     with conn.cursor() as cur:
+        from etl.return_history_lookup import read_index
+        inventory_index=read_index(cur)
         cur.execute("""select distinct seller_name_new,country_category,seller_sku_adj
             from dashboard_inventory_daily_snapshot where snapshot_date<=%s
               and seller_name_new is not null and seller_name_new<>''
@@ -131,8 +133,8 @@ def iter_products(conn, cutoff):
         keys=cur.fetchall()
         for product in keys:
             key=(product['seller_name_new'],product['country_category'],product['seller_sku_adj'])
-            cur.execute('''select snapshot_date day,afn_fulfillable_quantity stock,1 inventory_only
-                from dashboard_inventory_daily_snapshot force index (idx_sku)
+            cur.execute(f'''select snapshot_date day,afn_fulfillable_quantity stock,1 inventory_only
+                from dashboard_inventory_daily_snapshot force index ({inventory_index})
                 where seller_name_new=%s and country_category=%s and seller_sku_adj=%s
                   and snapshot_date<=%s order by snapshot_date''',(*key,cutoff))
             inventory=cur.fetchall()

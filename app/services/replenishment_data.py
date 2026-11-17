@@ -9,6 +9,7 @@ from typing import Any
 
 import pymysql
 from .replenishment_capacity import CAPACITY_COLUMNS, ReplenishmentCapacityService
+from .query_cache import QueryCache
 
 from etl.replenishment_update import SELECT_CLEARANCE_SYNC_SQL, apply_database_ini_env
 from etl.replenishment_roles import (
@@ -327,6 +328,26 @@ class ReplenishmentDataService:
         self.source_user = os.getenv("DASHBOARD_SOURCE_DB_USER", self.user)
         self.source_password = os.getenv("DASHBOARD_SOURCE_DB_PASSWORD", self.password)
         self.source_charset = os.getenv("DASHBOARD_SOURCE_DB_CHARSET", self.charset)
+        self._query_cache = QueryCache(ttl=60, max_entries=128)
+        self._capacity_service = ReplenishmentCapacityService(self._connect_capacity_source)
+
+    def _cached(self, key, loader):
+        cache = getattr(self, "_query_cache", None)
+        return cache.get(key, loader) if cache is not None else loader()
+
+    def _data_revision(self, conn, selected_date):
+        """Check both dates and country metrics before reusing local query results."""
+        previous = self._previous_date(conn, selected_date)
+        with conn.cursor() as cursor:
+            cursor.execute("""select count(*) as n, max(updated_at) as updated
+                from dashboard_pur_plan_replenish_data where cur_date in (%s, %s)""",
+                (selected_date, previous))
+            base = cursor.fetchone()
+            cursor.execute("""select count(*) as n, max(updated_at) as updated
+                from dashboard_replenishment_country_metrics where snapshot_date in (%s, %s)""",
+                (selected_date, previous))
+            metrics = cursor.fetchone()
+        return (selected_date, previous, base["n"], base["updated"], metrics["n"], metrics["updated"])
 
     def connect(self):
         return pymysql.connect(
@@ -340,7 +361,15 @@ class ReplenishmentDataService:
             autocommit=True,
         )
 
-    def connect_source(self):
+    def _connect_capacity_source(self):
+        # Optional capacity reads have finite socket deadlines as well as a
+        # request-level budget, so timed-out workers eventually release resources.
+        return self.connect_source(
+            connect_timeout=3, read_timeout=6, write_timeout=5,
+            init_command="SET SESSION MAX_EXECUTION_TIME=5000",
+        )
+
+    def connect_source(self, **timeouts):
         return pymysql.connect(
             host=self.source_host,
             port=self.source_port,
@@ -349,6 +378,7 @@ class ReplenishmentDataService:
             charset=self.source_charset,
             cursorclass=pymysql.cursors.DictCursor,
             autocommit=True,
+            **timeouts,
         )
 
     def get_non_replenishment_stores(self) -> set[str]:
@@ -392,6 +422,7 @@ class ReplenishmentDataService:
             selected_date = parse_day(snapshot_date) or self._latest_date(conn)
             if not selected_date:
                 return self._empty_payload(page, page_size)
+            revision = self._data_revision(conn, selected_date) if hasattr(self, "_query_cache") else ()
             filters, params = self._build_where(
                 selected_date,
                 level,
@@ -402,9 +433,11 @@ class ReplenishmentDataService:
                 category_expr=period_metrics["category_expr"],
                 moq_status=moq_status,
             )
-            summary = self._summary(conn, filters, params)
-            level_summary = self._level_summary(conn, filters, params, period_metrics["category_expr"])
-            flow_summary = self._level_flow_summary(
+            scope = (revision, selected_date, filters, tuple(sorted(params.items())), safe_category_period_days)
+            summary = self._cached(("summary", scope), lambda: self._summary(conn, filters, params))
+            level_summary = self._cached(("levels", scope), lambda: self._level_summary(conn, filters, params, period_metrics["category_expr"]))
+            flow_key = ("flow", revision, selected_date, category, site, store, keyword, safe_category_period_days)
+            flow_summary = self._cached(flow_key, lambda: self._level_flow_summary(
                 conn,
                 selected_date,
                 category,
@@ -412,14 +445,17 @@ class ReplenishmentDataService:
                 store,
                 keyword,
                 period_metrics["category_expr"],
-            )
+            ))
             self._attach_level_flow_summary(level_summary, flow_summary)
-            items, total = self._items(conn, filters, params, sort_field, sort_dir, page, page_size, period_metrics)
-            capacity_demand = self._capacity_demand_items(conn, selected_date) if items else []
-            meta = self._meta(conn)
+            items, total = self._cached(("items", scope, sort_field, sort_dir, page, page_size),
+                lambda: self._items(conn, filters, params, sort_field, sort_dir, page, page_size, period_metrics))
+            capacity_demand = self._cached(("demand", revision, selected_date),
+                lambda: self._capacity_demand_items(conn, selected_date)) if items else []
+            meta = self._cached(("meta", revision), lambda: self._meta(conn))
 
         self._attach_product_tags(items, "sku")
-        ReplenishmentCapacityService(self.connect_source).enrich(items, selected_date, demand_rows=capacity_demand)
+        capacity_service = getattr(self, "_capacity_service", None) or ReplenishmentCapacityService(self._connect_capacity_source)
+        capacity_service.enrich(items, selected_date, demand_rows=capacity_demand)
         safe_page_size = max(10, min(100, int(page_size or 20)))
         total_pages = max(1, math.ceil(total / safe_page_size))
         safe_page = min(max(1, int(page or 1)), total_pages)
@@ -561,7 +597,7 @@ class ReplenishmentDataService:
             self._zero_clearance_quantities(rows, all_clearance)
             capacity_demand = self._capacity_demand_items(conn, selected_date) if rows else []
             self._zero_clearance_quantities(capacity_demand, all_clearance)
-            ReplenishmentCapacityService(self.connect_source).enrich(rows, selected_date,
+            ReplenishmentCapacityService(self._connect_capacity_source).enrich(rows, selected_date,
                 demand_rows=capacity_demand)
             tag_index = next(
                 (index + 1 for index, column in enumerate(columns) if column["name"] == "global_tags"),
@@ -1368,12 +1404,32 @@ class ReplenishmentDataService:
         cur_level_expr = self._display_level_expr("c")
         cur_level_sort_expr = self._display_level_sort_expr("c")
         query_params = self._with_display_level_params(params)
+        # Narrow, separately materialized dates prevent MySQL from nesting a
+        # full role-aggregate scan inside every current/previous row lookup.
+        # Role formulas, grouping, collations and cross-day joins stay unchanged.
+        period = params["role_period_days"]
+        flow_columns = f"""cur_date, country_category, seller_name_new, seller_sku_adj,
+            max_sku, support_replenish_level, support_replenish_level_sort,
+            moq_status, history_recovery_flag, replenish_block_reason, asin_merge_flag,
+            replenish_qty, replenish_cost, inventory_support_days, support_inventory_qty,
+            available_total, stock_up_num, local_quantity, sc_quantity_purchase_plan,
+            daily_avg_sales, final_sales_30d, abcd_category,
+            role_daily_sales_{period}d, role_margin_rate_{period}d"""
+        current_source = replenishment_source_sql(period, ("snapshot_date",))
+        previous_source = replenishment_source_sql(period, ("prev_date",))
         with conn.cursor() as cursor:
             cursor.execute(
                 f"""
+                with flow_current as (
+                    select {flow_columns} from {current_source} scoped
+                    where cur_date = %(snapshot_date)s
+                ), flow_previous as (
+                    select {flow_columns} from {previous_source} scoped
+                    where cur_date = %(prev_date)s
+                )
                 select *
                 from (
-                    select
+                    select /*+ NO_MERGE(c) NO_MERGE(p) */
                         coalesce(c.country_category, p.country_category) as country_category,
                         coalesce(c.seller_name_new, p.seller_name_new) as seller_name_new,
                         coalesce(c.seller_sku_adj, p.seller_sku_adj) as seller_sku_adj,
@@ -1404,15 +1460,15 @@ class ReplenishmentDataService:
                         c.final_sales_30d as cur_sales_30d,
                         case when p.seller_sku_adj is null then null else {prev_category_expr} end as prev_category,
                         {cur_category_expr} as cur_category
-                    from {self._role_source(params)} c
-                    left join {self._role_source(params)} p
+                    from flow_current c
+                    left join flow_previous p
                            on p.cur_date = %(prev_date)s
                           and c.country_category = p.country_category
                           and c.seller_name_new = p.seller_name_new
                           and c.seller_sku_adj = p.seller_sku_adj
                     where c.cur_date = %(snapshot_date)s
                     union all
-                    select
+                    select /*+ NO_MERGE(c) NO_MERGE(p) */
                         p.country_category,
                         p.seller_name_new,
                         p.seller_sku_adj,
@@ -1443,8 +1499,8 @@ class ReplenishmentDataService:
                         null as cur_sales_30d,
                         {prev_category_expr} as prev_category,
                         null as cur_category
-                    from {self._role_source(params)} p
-                    left join {self._role_source(params)} c
+                    from flow_previous p
+                    left join flow_current c
                            on c.cur_date = %(snapshot_date)s
                           and c.country_category = p.country_category
                           and c.seller_name_new = p.seller_name_new

@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ title }}</title>
   <link rel="icon" href="data:,">
+  <script>
+    try {
+      if (localStorage.getItem("dashboard.theme") === "dark") {
+        document.documentElement.dataset.theme = "dark";
+      }
+    } catch { /* Storage can be disabled in a private browsing session. */ }
+  </script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community/styles/ag-grid.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community/styles/ag-theme-quartz.css">
   <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=20260818rolegrid1">
@@ -17,8 +24,10 @@
     .label-hub-refresh-action:disabled { opacity: .6; cursor: not-allowed; }
   </style>
   {% endif %}
+  <link rel="stylesheet" href="{{ url_for('static', path='css/dashboard_theme.css') }}?v=20261116motion">
 </head>
 <body data-page="{{ page }}">
+  <div class="dashboard-theme-palette" aria-hidden="true"></div>
   <script async src="{{ url_for('static', path='js/page_usage.js') }}?v=20261026b"></script>
   <div class="app-shell">
     <aside class="side-nav">
@@ -153,6 +162,27 @@
       </div>
     </main>
   </div>
+
+  <template id="dashboardThemeArt">
+    <div class="theme-stage">
+      <div class="theme-scene">
+        <span class="theme-warmth"></span>
+        <button id="dashboardThemeSwitch" type="button" role="switch" aria-checked="false" aria-label="深色模式">
+          <span class="theme-glow" aria-hidden="true"></span>
+          <span class="theme-knob" aria-hidden="true">
+            <canvas class="theme-pix"></canvas>
+            <span class="theme-neon">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <path class="theme-neonHalo" pathLength="100" d="M50 1.5 L66.5 1.5 A31.5 31.5 0 0 1 98.5 33 L98.5 67 A31.5 31.5 0 0 1 67 98.5 L33 98.5 A31.5 31.5 0 0 1 1.5 67 L1.5 33 A31.5 31.5 0 0 1 33 1.5 Z" />
+                <path class="theme-neonCore" pathLength="100" d="M50 1.5 L66.5 1.5 A31.5 31.5 0 0 1 98.5 33 L98.5 67 A31.5 31.5 0 0 1 67 98.5 L33 98.5 A31.5 31.5 0 0 1 1.5 67 L1.5 33 A31.5 31.5 0 0 1 33 1.5 Z" />
+              </svg>
+            </span>
+          </span>
+        </button>
+      </div>
+    </div>
+  </template>
+  <script src="{{ url_for('static', path='js/dashboard_theme.js') }}?v=20261116motion"></script>
 
   {% block overlay %}{% endblock %}
 

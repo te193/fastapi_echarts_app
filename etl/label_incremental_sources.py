@@ -52,8 +52,11 @@ def fingerprint_sql(spec: SourceSpec, names: list[str], select_sql: str) -> str:
     # JSON preserves nulls, field boundaries and types; two independent 64-bit
     # sums plus count preserve duplicate multiplicity without depending on order.
     row_hash = f"sha2(cast(json_array({fields}) as char character set utf8mb4),256)"
+    # The shared product scan is large. Materialize its narrow per-row hash so
+    # the optimizer does not inline and recompute JSON/SHA for both hash sums.
+    hint = "/*+ NO_MERGE(hashed) */ " if spec.local_name == "dashboard_label_source_performance" else ""
     return (
-        "select partition_key,count(*) as rows_count,"
+        f"select {hint}partition_key,count(*) as rows_count,"
         "sum(cast(conv(substr(row_hash,1,16),16,10) as decimal(20,0))) as hash_1,"
         "sum(cast(conv(substr(row_hash,17,16),16,10) as decimal(20,0))) as hash_2 "
         f"from (select {partition_expression(spec.local_name)} as partition_key,"

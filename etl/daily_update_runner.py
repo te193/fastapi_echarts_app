@@ -65,6 +65,7 @@ class StepResult:
     logs: StepLogPaths
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    attempts: int = 1
 
 
 @dataclass(frozen=True)
@@ -541,6 +542,7 @@ def run_daily_update(
     notifier: Callable[[NotificationRequest], None] | None = None,
     now: Callable[[], datetime] = datetime.now,
     monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
     emit: Emit = print,
 ) -> RunResult:
     project_root = project_root.resolve()
@@ -587,7 +589,7 @@ def run_daily_update(
             'parallel_pricing': use_parallel, 'notifications_enabled': notifications_enabled,
             'notifications': [dict(record) for record in notification_records],
             'steps': [dict(key=r.step.key, module=r.step.module, status=r.status,
-                           exit_code=r.exit_code, elapsed_seconds=r.elapsed_seconds,
+                           exit_code=r.exit_code, elapsed_seconds=r.elapsed_seconds, attempts=r.attempts,
                            started_at=r.started_at.isoformat() if r.started_at else None,
                            finished_at=r.finished_at.isoformat() if r.finished_at else None,
                            stdout=str(r.logs.stdout), stderr=str(r.logs.stderr))
@@ -694,6 +696,7 @@ def run_daily_update(
             )
 
         child_exit_confirmed=True
+        attempts = 0
         try:
             if not dry_run:
                 from etl.daily_update_guard import check_stage_disk
@@ -706,12 +709,24 @@ def run_daily_update(
             def child_emit(message):
                 observe(observer,'record_output',step.key,message)
                 emit(message)
-            exit_code = step_executor(
-                command,
-                step_logs.stdout,
-                step_logs.stderr,
-                child_emit,
-            )
+            max_attempts = 3 if step.key == 'source_preflight' and not dry_run else 1
+            for attempts in range(1, max_attempts + 1):
+                assert_guard_healthy()
+                if step.key == 'source_preflight':
+                    emit(f"[预检] 第 {attempts}/{max_attempts} 次检查")
+                exit_code = step_executor(
+                    command, step_logs.stdout, step_logs.stderr, child_emit,
+                )
+                if step.key == 'source_preflight':
+                    # The executor overwrites canonical logs. Archive each attempt;
+                    # notification readers keep seeing the final attempt's paths.
+                    for path in (step_logs.stdout, step_logs.stderr):
+                        archive = path.with_name(f'{path.stem}.attempt{attempts}{path.suffix}')
+                        archive.write_bytes(path.read_bytes())
+                if exit_code == 0 or attempts == max_attempts:
+                    break
+                emit(f"[等待重试] 预检未通过（退出码 {exit_code}），15 分钟后进行第 {attempts + 1}/{max_attempts} 次检查；暂不发送失败通知。")
+                sleep(15 * 60)
         except Exception as exc:
             child_exit_confirmed=False
             exit_code = 1
@@ -741,7 +756,7 @@ def run_daily_update(
         return StepResult(
             step=step, status=status, exit_code=exit_code,
             elapsed_seconds=elapsed, logs=step_logs,
-            started_at=step_started_at, finished_at=now(),
+            started_at=step_started_at, finished_at=now(), attempts=attempts,
         )
 
     indexed_steps = list(enumerate(selected_steps, start=1))

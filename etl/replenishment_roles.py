@@ -70,7 +70,16 @@ def role_aggregate_sql(period: Any, date_params: Iterable[str] = (), *, snapshot
 
 def replenishment_source_sql(period: Any, date_params: Iterable[str] = ()) -> str:
     period = normalize_role_period(period)
-    return f"""(select role_base.*, role_agg.role_daily_sales_{period}d,
+    daily = f"role_agg.role_daily_sales_{period}d"
+    if period == 30:
+        # Approved: merged links with an explicit zero-sales snapshot belong to
+        # problem products even when no own-country rows exist for this window.
+        # Preserve unknown evidence for other links and other selected windows.
+        daily = f"""case when role_agg.snapshot_date is null
+            and role_base.asin_merge_flag = 1
+            and role_base.final_sales_30d = 0 and role_base.daily_avg_sales = 0
+            then 0 else {daily} end"""
+    return f"""(select role_base.*, {daily} as role_daily_sales_{period}d,
         role_agg.role_margin_rate_{period}d
         from dashboard_pur_plan_replenish_data role_base
         left join ({role_aggregate_sql(period, date_params)}) role_agg

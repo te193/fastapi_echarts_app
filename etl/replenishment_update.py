@@ -82,6 +82,25 @@ REPLENISHMENT_WORK_TABLES = {
     "tmp_replenishment_moq_gate": "etl_datasync_test.dashboard_replenishment_work_moq_gate_v1",
 }
 
+# CTAS work tables lose their indexes whenever they are rebuilt. Keep these
+# nonunique access paths alongside the logical names so schema remapping also
+# applies to isolated runs. Columns/collations and all calculation SQL stay intact.
+REPLENISHMENT_WORK_INDEXES = {
+    "tmp_pur_plan_replenish_calc": (
+        ("idx_replenish_identity", ("country_category", "seller_name_new", "seller_sku_adj")),
+        ("idx_replenish_asin", ("country_category", "max_asin")),
+    ),
+    "tmp_asin_merge_groups": (
+        ("idx_replenish_asin", ("country_category", "max_asin")),
+    ),
+    "tmp_asin_merge_latest_performance": (
+        ("idx_replenish_identity", ("country_category", "seller_name_new", "seller_sku_adj")),
+    ),
+    "tmp_asin_merge_purchase_fields": (
+        ("idx_replenish_asin", ("country_category", "max_asin")),
+    ),
+}
+
 
 @dataclass(frozen=True)
 class ReplenishmentStep:
@@ -377,6 +396,8 @@ create table if not exists etl_datasync_test.dashboard_pur_plan_replenish_data (
     total decimal(18,4) null,
     available_total decimal(18,4) null,
     afn_fulfillable_quantity decimal(18,4) null,
+    group_fulfillable_quantity decimal(24,4) null,
+    group_daily_avg_sales decimal(30,14) null,
     stock_up_num decimal(18,4) null,
     afn_unsellable_quantity decimal(18,4) null,
     sc_quantity_local_valid decimal(18,4) null,
@@ -926,7 +947,7 @@ with order_base as (
       and nullif(country, '') is not null
 ),
 recent_five_ranked as (
-    select
+    select /*+ NO_MERGE(order_base) */
         order_base.*,
         row_number() over (
             partition by seller_name_new, seller_sku_adj, country_category, country
@@ -968,7 +989,7 @@ selected_country as (
     where country_rank = 1
 ),
 recent_twenty_ranked as (
-    select
+    select /*+ NO_MERGE(order_base) */
         order_base.*,
         selected_country.best_country,
         row_number() over (
@@ -2144,6 +2165,7 @@ select
     ) as group_new_product_daily_weight_flag,
     max(coalesce(pre_replenish_comp_months, 4)) as group_replenish_comp_months,
     sum(coalesce(support_inventory_qty, 0)) as group_support_inventory_qty,
+    sum(coalesce(afn_fulfillable_quantity, 0)) as group_fulfillable_quantity,
     max(coalesce(purchase_source.effective_purchase_lead_days, 0))
         as group_effective_purchase_lead_days,
     sum(case when coalesce(fllow_flag, 1) = 0 then 1 else 0 end) as eligible_target_link_count,
@@ -2171,6 +2193,7 @@ from (
         max_brand_name,
         receiving_cnt,
         pre_replenish_comp_months,
+        afn_fulfillable_quantity,
         support_inventory_qty
     from tmp_pur_plan_replenish_calc
     where max_asin is not null
@@ -2510,6 +2533,8 @@ select
         else 0
     end as asin_merge_target_flag,
     grp.group_replenish_need_qty,
+    grp.group_fulfillable_quantity,
+    grp.group_daily_avg_sales,
     grp.group_effective_purchase_lead_days,
     grp.group_inventory_support_days,
     grp.group_arrival_inventory_support_days,
@@ -2584,6 +2609,7 @@ insert into etl_datasync_test.dashboard_pur_plan_replenish_data (
     support_replenish_level, support_replenish_level_sort,
     abcd_category, gp_margin_range, predict_abcd_category,
     fba_local_quantity, total, available_total, afn_fulfillable_quantity, stock_up_num, afn_unsellable_quantity,
+    group_fulfillable_quantity, group_daily_avg_sales,
     sc_quantity_local_valid, sc_quantity_purchase_shipping, sc_quantity_purchase_plan, sc_quantity_local_qc, local_quantity, oversea_valid_quantity, oversea_shipping_quantity,
     r_180d_salable_days, r_90d_salable_days, r_30d_salable_days, r_14d_salable_days, r_7d_salable_days, r_3d_salable_days,
     sales_180d, sales_90d, final_sales_30d, final_sales_14d, final_sales_7d, final_sales_3d,
@@ -2674,6 +2700,8 @@ select
     afn_fulfillable_quantity,
     stock_up_num,
     afn_unsellable_quantity,
+    case when asin_merge_flag = 1 then group_fulfillable_quantity else null end,
+    case when asin_merge_flag = 1 then group_daily_avg_sales else null end,
     sc_quantity_local_valid,
     sc_quantity_purchase_shipping,
     sc_quantity_purchase_plan,
@@ -2840,6 +2868,8 @@ from (
         assign.asin_merge_reason,
         coalesce(assign.asin_merge_target_flag, 0) as asin_merge_target_flag,
         assign.group_replenish_need_qty,
+        assign.group_fulfillable_quantity,
+        assign.group_daily_avg_sales,
         assign.group_effective_purchase_lead_days,
         assign.group_inventory_support_days,
         assign.group_arrival_inventory_support_days,
@@ -3366,6 +3396,14 @@ def render_replenishment_work_table(temporary_name: str, schemas: SchemaConfig) 
     return render_replenishment_sql(work_table, schemas)
 
 
+def replenishment_work_index_statements(temporary_name: str, schemas: SchemaConfig) -> list[str]:
+    work_table = render_replenishment_work_table(temporary_name, schemas)
+    return [
+        f"create index {name} on {work_table} ({', '.join(columns)})"
+        for name, columns in REPLENISHMENT_WORK_INDEXES.get(temporary_name, ())
+    ]
+
+
 def build_replenishment_result_statements(schemas: SchemaConfig) -> list[str]:
     statements = split_sql_statements(REPLENISHMENT_RESULT_SQL)
     expanded: list[str] = []
@@ -3390,6 +3428,7 @@ def build_replenishment_result_statements(schemas: SchemaConfig) -> list[str]:
                     f"create table {work_table} as\n{select_sql}",
                 ]
             )
+            expanded.extend(replenishment_work_index_statements(temporary_name, schemas))
             continue
 
         explicit_create_match = re.fullmatch(
@@ -3407,6 +3446,7 @@ def build_replenishment_result_statements(schemas: SchemaConfig) -> list[str]:
                     f"create table {work_table} {definition_sql}",
                 ]
             )
+            expanded.extend(replenishment_work_index_statements(temporary_name, schemas))
             continue
 
         expanded.append(render_replenishment_work_sql(statement, schemas))
@@ -3451,6 +3491,8 @@ def ensure_replenishment_columns(cursor, schemas: SchemaConfig) -> None:
             ("max_cg_delivery", "decimal(10,2) null", "max_cg_box_pcs"),
         ],
         "dashboard_pur_plan_replenish_data": [
+            ("group_fulfillable_quantity", "decimal(24,4) null", "afn_fulfillable_quantity"),
+            ("group_daily_avg_sales", "decimal(30,14) null", "group_fulfillable_quantity"),
             ("oversea_valid_quantity", "decimal(18,4) null", "local_quantity"),
             ("oversea_shipping_quantity", "decimal(18,4) null", "oversea_valid_quantity"),
             ("global_tags", "text null", "marketplace_concat"),

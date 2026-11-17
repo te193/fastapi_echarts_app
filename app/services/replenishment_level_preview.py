@@ -1,7 +1,7 @@
 """Read-only, same-snapshot comparison. Never used by procurement or ETL."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from math import ceil
@@ -28,12 +28,62 @@ def display(value, digits=2):
     return float(round(value, digits)) if value is not None else None
 
 
+def load_zero_stock_group_evidence(cursor, rows):
+    """Prove zero days without reconstructing an unavailable group daily rate.
+
+    Read all members, irrespective of page/store filters, and require matching
+    dated inventory rows. ETL writes merged inventory_support_days only when
+    group_daily_avg_sales > 0; its presence proves the denominator's sign, not
+    its value. No rounded support value is inverted and no link sales are added.
+    """
+    keys = sorted({(r['country_category'], r['max_asin']) for r in rows
+                   if r.get('asin_merge_flag') == 1 and r.get('max_asin')
+                   and (r.get('group_fulfillable_quantity') is None or r.get('group_daily_avg_sales') is None)})
+    dates = {str(r.get('cur_date')) for r in rows}
+    if not keys or len(dates) != 1:
+        return {}
+    snapshot_date = next(iter(dates))
+    params = {'snapshot_date': snapshot_date}
+    predicates = []
+    for n, (country, asin) in enumerate(keys):
+        predicates.append(f'(r.country_category=%(country_{n})s and r.max_asin=%(asin_{n})s)')
+        params.update({f'country_{n}': country, f'asin_{n}': asin})
+    cursor.execute(f'''select r.country_category, r.max_asin, r.seller_name_new,
+        r.seller_sku_adj, r.asin_merge_flag, r.afn_fulfillable_quantity,
+        r.inventory_support_days, i.afn_fulfillable_quantity as inventory_fulfillable_qty
+        from dashboard_pur_plan_replenish_data r
+        left join dashboard_inventory_daily_snapshot i
+          on i.snapshot_date=r.cur_date and i.country_category=r.country_category
+         and i.seller_name_new=r.seller_name_new and i.seller_sku_adj=r.seller_sku_adj
+        where r.cur_date=%(snapshot_date)s and ({' or '.join(predicates)})''', params)
+    groups = defaultdict(list)
+    for member in cursor.fetchall():
+        groups[(member['country_category'], member['max_asin'])].append(member)
+    evidence = {}
+    for key, members in groups.items():
+        identities = {(m['seller_name_new'], m['seller_sku_adj']) for m in members}
+        if len(members) < 2 or len(identities) != len(members):
+            continue
+        if all(m['asin_merge_flag'] == 1
+               and number(m['afn_fulfillable_quantity']) == 0
+               and number(m['inventory_fulfillable_qty']) == 0
+               and number(m['inventory_support_days']) is not None
+               and number(m['inventory_support_days']) >= 0 for m in members):
+            evidence[key] = dict(snapshot_date=snapshot_date, complete=True,
+                                 fulfillable_qty=0, daily_sales_positive=True,
+                                 source='同日完整ASIN组补货及库存快照：零可售库存、正组日销')
+    return evidence
+
+
 def build_preview_rows(rows, group_metrics=None):
     """Group evidence must describe the complete original group on this exact date.
 
-    Existing result snapshots do not contain it. The caller must not reconstruct
+    New result snapshots preserve the ETL group numerator and denominator together.
+    For legacy snapshots, the caller must not reconstruct
     group sales by summing inherited sales, invert rounded support days, or use
-    undated mutable ETL work tables. Missing evidence deliberately remains unknown.
+    undated mutable ETL work tables. Verified zero stock plus evidence of a positive
+    group rate is sufficient for exactly zero days, without inventing that rate.
+    Other missing evidence deliberately remains unknown.
     """
     items = []
     for row in rows:
@@ -42,19 +92,31 @@ def build_preview_rows(rows, group_metrics=None):
         daily = number(row.get('daily_avg_sales'))
         reason = ''
         evidence = None
+        proven_zero_days = False
         if merged:
             evidence = (group_metrics or {}).get((row.get('country_category'), row.get('max_asin')))
+            if (row.get('group_fulfillable_quantity') is not None
+                    and row.get('group_daily_avg_sales') is not None):
+                evidence = dict(snapshot_date=row.get('cur_date'), complete=True,
+                                fulfillable_qty=row['group_fulfillable_quantity'],
+                                daily_sales=row['group_daily_avg_sales'],
+                                source='同日补货结果快照：与总库存支撑天数共用组日销')
             if (not evidence or not evidence.get('complete') or not evidence.get('source')
                     or str(evidence.get('snapshot_date')) != str(row.get('cur_date'))):
                 qty = daily = None
                 reason = GROUP_UNAVAILABLE
             else:
                 qty, daily = number(evidence.get('fulfillable_qty')), number(evidence.get('daily_sales'))
-                if qty is None or daily is None:
+                proven_zero_days = (qty == 0 and daily is None
+                                    and evidence.get('daily_sales_positive') is True)
+                if qty is None or (daily is None and not proven_zero_days):
                     reason = GROUP_UNAVAILABLE
         days = None
         if reason:
             level = '无法计算'
+        elif proven_zero_days:
+            days = Decimal(0)
+            level = '紧急补货'
         elif daily is None or daily <= 0:
             level = '日销为0'
         elif qty is None or qty < 0:
@@ -148,6 +210,7 @@ class ReplenishmentLevelPreviewService:
                     cursor.execute(f'''select r.cur_date, r.country_category, r.seller_name_new,
                         r.seller_sku_adj, r.max_sku, r.max_asin, r.max_local_name,
                         r.afn_fulfillable_quantity, r.daily_avg_sales, r.inventory_support_days,
+                        r.group_fulfillable_quantity, r.group_daily_avg_sales,
                         r.stock_up_num, r.local_quantity, r.effective_purchase_lead_days,
                         r.asin_merge_flag, r.asin_merge_reason, r.history_recovery_flag,
                         r.moq_status, r.replenish_block_reason, r.calculated_replenish_qty,
@@ -156,7 +219,8 @@ class ReplenishmentLevelPreviewService:
                         from dashboard_pur_plan_replenish_data r
                         where r.cur_date = %(snapshot_date)s''', params)
                     rows = cursor.fetchall()
-                return build_payload(build_preview_rows(rows), dates=dates, snapshot_date=str(selected), **filters)
+                    group_evidence = load_zero_stock_group_evidence(cursor, rows)
+                return build_payload(build_preview_rows(rows, group_evidence), dates=dates, snapshot_date=str(selected), **filters)
             finally:
                 conn.rollback()
 

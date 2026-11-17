@@ -30,6 +30,7 @@ def db():
             result_r_7d_salable_days real default 7, result_r_3d_salable_days real default 3,
             max_brand_name text default '', receiving_cnt integer default 2,
             pre_replenish_comp_months integer default 4, support_inventory_qty real default 10,
+            afn_fulfillable_quantity real default 5,
             purchase_lead_days_raw real default 20, effective_purchase_lead_days real default 20,
             purchase_lead_status text default 'configured',
             max_cg_box_pcs real default 10, max_cg_price real default 5, max_cg_transport_costs real default 1,
@@ -54,7 +55,7 @@ def select_targets(db, disabled=()):
     db.executemany("insert into etl_datasync_test.dashboard_replenishment_disabled_store_sync values (?)", [(s.strip().lower(),) for s in disabled])
     db.execute("create table tmp_asin_merge_group_daily_base as " + select_for("tmp_asin_merge_group_daily_base"))
     db.execute("""create table tmp_asin_merge_groups as select *,
-        100 as group_replenish_need_qty, 10 as group_inventory_support_days,
+        100 as group_replenish_need_qty, 10 as group_inventory_support_days, 2.0 as group_daily_avg_sales,
         0 as group_arrival_inventory_support_days, 0 as group_arrival_inventory_qty,
         20 as group_lead_time_demand_qty, 100 as group_base_replenish_need_qty,
         100 as group_lead_adjusted_replenish_need_qty, 0 as group_lead_time_stockout_flag,
@@ -94,6 +95,17 @@ def assigned_results(db):
 
 def assigned_quantities(db):
     return {store:values[0] for store,values in assigned_results(db).items()}
+
+
+def test_group_assignments_preserve_inventory_and_the_support_days_denominator(db):
+    add_link(db, 'A', follow=1)
+    add_link(db, 'B')
+    db.execute("update tmp_pur_plan_replenish_calc set afn_fulfillable_quantity=2 where seller_name_new='A'")
+    db.execute("update tmp_pur_plan_replenish_calc set afn_fulfillable_quantity=8 where seller_name_new='B'")
+    select_targets(db)
+    rows=db.execute('select group_fulfillable_quantity,group_daily_avg_sales from tmp_asin_merge_assignments').fetchall()
+    assert len(rows)==2
+    assert all(tuple(r)==(10,2) for r in rows)
 
 
 def test_multiple_stores_skip_disabled_latest_link_and_assign_all_qty_to_allowed_store(db):

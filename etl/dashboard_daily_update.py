@@ -387,6 +387,7 @@ create table if not exists etl_datasync_test.dashboard_inventory_daily_snapshot 
     unique key uk_snapshot_item (snapshot_date, item_key),
     key idx_snapshot_store (snapshot_date, seller_name_new),
     key idx_snapshot_join (snapshot_date, country_category, seller_sku_adj, seller_name_new),
+    key idx_return_strategy_history (country_category, seller_name_new, seller_sku_adj, snapshot_date, afn_fulfillable_quantity),
     key idx_sku (seller_sku_adj)
 ) engine=InnoDB default charset=utf8mb4;
 """
@@ -3023,6 +3024,8 @@ def ensure_tables(conn, schemas: SchemaConfig) -> None:
         ensure_ad_budget_msku_collation(cursor, schemas)
         ensure_inventory_weekly_columns(cursor, schemas)
         ensure_product_daily_replenishment_index(cursor, schemas)
+        from etl.return_history_lookup import ensure_index
+        ensure_index(cursor, schemas.target_schema)
     conn.commit()
 
 
@@ -3599,20 +3602,20 @@ def _product_fingerprint_sql(rows_sql: str) -> str:
         for column in business_columns
     )
     return f"""
-        select
+        select /*+ NO_MERGE(hashed) */
             dt_date,
             count(*) as row_count,
-            coalesce(sum(crc32(concat_ws(
-                char(31),
-                {hash_values}
-            ))), 0) as checksum_sum,
-            coalesce(bit_xor(crc32(concat_ws(
-                char(31),
-                {hash_values}
-            ))), 0) as checksum_xor
+            coalesce(sum(row_crc), 0) as checksum_sum,
+            coalesce(bit_xor(row_crc), 0) as checksum_xor
         from (
-            {rows_sql.strip().rstrip(";")}
-        ) product_rows
+            select dt_date, crc32(concat_ws(
+                char(31),
+                {hash_values}
+            )) as row_crc
+            from (
+                {rows_sql.strip().rstrip(";")}
+            ) product_rows
+        ) hashed
         group by dt_date
         order by dt_date
     """
@@ -3780,6 +3783,13 @@ def _execute_incremental_product_source_load(
                 "product_full_load": 0,
             }
             target_cursor.execute(render_sql(step.delete_statement, schemas), range_params)
+            from etl.shared_product_bulk import try_insert_shared_product_rows
+            native_rows = try_insert_shared_product_rows(
+                target_conn, source_conn, schemas, step, source_sql, range_params,
+            )
+            if native_rows is not None:
+                affected_rows += native_rows
+                continue
             with source_conn.cursor() as source_cursor:
                 source_cursor.execute(source_sql, range_params)
                 while True:

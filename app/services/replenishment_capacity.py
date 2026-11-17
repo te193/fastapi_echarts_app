@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from calendar import monthrange
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import json
 from typing import Any, Callable
 
 import pymysql
+from .query_cache import QueryCache
 
 CAPACITY_COLUMNS = tuple({"name": name, "label": label} for name, label in (
     ("capacity_status_label", "库容预警状态"), ("capacity_note", "库容预警说明"),
@@ -28,6 +30,9 @@ FT3_TO_M3 = Decimal("0.028316846592")
 STORAGE_TYPES = {**{key.casefold():key for key in TYPE_LABELS}, "标准":"Standard", "标准尺寸":"Standard",
                  "大件":"Oversize", "服装":"Apparel", "鞋靴":"Footwear", "超大件":"ExtraLarge"}
 SOURCE_KEY_BATCH_SIZE = 2000
+# A fixed pool bounds concurrent optional source loads. Do not use a per-request
+# executor context: its shutdown would wait for a timed-out remote query.
+CAPACITY_LOAD_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix='capacity-load')
 
 
 def _index_sources(source: dict) -> None:
@@ -422,14 +427,18 @@ def apply_plan_comparison(result: dict, context: dict, quantity: Any, group: dic
 
 
 class ReplenishmentCapacityService:
-    def __init__(self, connect: Callable):
+    def __init__(self, connect: Callable, *, load_timeout: float = 8):
         self.connect = connect
+        self.load_timeout = load_timeout
+        self._query_cache = QueryCache(ttl=60, max_entries=128)
 
     def _query_source(self, job: tuple) -> tuple:
         name, sql, args = job
-        with self.connect() as conn, conn.cursor() as cursor:
-            cursor.execute(sql, args)
-            return name, cursor.fetchall()
+        def load():
+            with self.connect() as conn, conn.cursor() as cursor:
+                cursor.execute(sql, args)
+                return cursor.fetchall()
+        return name, self._query_cache.get((sql, tuple(args)), load)
 
     def _load_source_queries(self, source: dict, jobs: list[tuple]) -> None:
         # Each worker owns its connection. map preserves batch order, including duplicates.
@@ -443,8 +452,12 @@ class ReplenishmentCapacityService:
         if not any((r.get("seller_name_new") or r.get("store")) and (r.get("seller_sku_adj") or r.get("msku")) for r in rows):
             source = {"error": "店铺或MSKU关联字段未完整"}
         else:
+            future = CAPACITY_LOAD_POOL.submit(self._load, deepcopy([*(demand_rows or []), *rows]), snapshot)
             try:
-                source = self._load([*(demand_rows or []), *rows], snapshot)
+                source = future.result(timeout=self.load_timeout)
+            except TimeoutError:
+                future.cancel()
+                source = {"error": "库容来源读取超时，暂无法核查，请稍后重试"}
             except pymysql.MySQLError:
                 source = {"error": "库容数据暂不可读取，请核对来源服务"}
         _index_sources(source)
@@ -483,8 +496,10 @@ class ReplenishmentCapacityService:
         archive = snapshot.strftime("%Y-%m") < current_day.strftime("%Y-%m")
         with self.connect() as conn, conn.cursor() as cursor:
             def query(sql, args=()):
-                cursor.execute(sql, args)
-                return cursor.fetchall()
+                def load():
+                    cursor.execute(sql, args)
+                    return cursor.fetchall()
+                return self._query_cache.get((sql, tuple(args)), load)
             source = {"sellers": query("select sid, name, account_name, seller_account_id, country from dwd_datasync.lx_basic_seller")}
             source.update(archive_mode=archive, reference_date=snapshot.replace(day=monthrange(snapshot.year, snapshot.month)[1]) if archive else current_day)
             source["limits"] = query("select sid, storage_type, snapshot_month, month, sub_item_storage_type, sub_item_vol_unit_type, vol_stock_max, vol_stock_remain, create_time, source_update_time, fba_allocation_type from dwd_datasync.lx_replenishment_restriction where delete_flag=0 and month=%s and snapshot_month=%s order by create_time desc, source_update_time desc", (snapshot.replace(day=1), snapshot.strftime("%Y-%m")))

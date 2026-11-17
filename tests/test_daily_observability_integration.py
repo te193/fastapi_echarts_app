@@ -26,7 +26,7 @@ def test_summary_is_durable_before_final_or_failed_notification(tmp_path, code):
         assert progress['transaction_state']=='not_observed'
     result = runner.run_daily_update(project_root=tmp_path,
         steps=(runner.DEFAULT_STEPS[0],), step_executor=lambda *args: code,
-        notifier=notifier, emit=lambda _: None)
+        notifier=notifier, emit=lambda _: None, sleep=lambda _: None)
     assert result.exit_code == code
     assert observations
     summary = json.loads(next((tmp_path/'logs').glob('etl_run_summary_*.json')).read_text(encoding='utf-8'))
@@ -156,7 +156,7 @@ def test_summary_write_failure_still_allows_file_only_notifier(tmp_path,monkeypa
     notices=[]
     monkeypatch.setattr(runner,'atomic_json_write',lambda *args:(_ for _ in ()).throw(OSError('disk full')))
     result=runner.run_daily_update(project_root=tmp_path,steps=(runner.DEFAULT_STEPS[0],),
-        step_executor=lambda *args:7,notifier=notices.append,emit=lambda _:None)
+        step_executor=lambda *args:7,notifier=notices.append,emit=lambda _:None,sleep=lambda _:None)
     assert result.exit_code==7
     assert [(notice.status,notice.stage) for notice in notices]==[('failed','source_preflight')]
 

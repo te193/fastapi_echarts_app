@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$TaskName = "DashboardDailyUpdate",
-    [string]$TaskTime = "08:00",
+    [string]$TaskTime = "08:30",
     [switch]$SkipInstall,
     [switch]$SkipConnectionTest,
     [switch]$SkipScheduledTask,

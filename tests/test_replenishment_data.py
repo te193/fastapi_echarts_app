@@ -546,6 +546,13 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
         self.assertNotIn("p.support_replenish_level_sort as prev_level_sort", sql)
         self.assertNotIn("c.support_replenish_level_sort as cur_level_sort", sql)
         self.assertIn("level_sufficient", captured["params"])
+        # Materialize each date once, before joining days. Keep the role join's
+        # existing grouping/collation and avoid dragging wide unused columns along.
+        self.assertIn("with flow_current as", sql.lower())
+        self.assertIn("NO_MERGE(c) NO_MERGE(p)", sql)
+        self.assertIn("snapshot_date in (%(snapshot_date)s)", sql)
+        self.assertIn("snapshot_date in (%(prev_date)s)", sql)
+        self.assertNotIn("snapshot_date in (%(snapshot_date)s, %(prev_date)s)", sql)
 
     def test_history_recovery_display_replenish_qty_restores_one_box(self):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)
