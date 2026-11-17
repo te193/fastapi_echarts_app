@@ -92,6 +92,8 @@ REPLENISHMENT_FOLLOW_FILL = PatternFill(
     fill_type="solid",
     fgColor="DDEBF7",
 )
+REPLENISHMENT_NEW_PRODUCT_FILL = PatternFill(fill_type="solid", fgColor="EDE4F7")
+REPLENISHMENT_NEW_PRODUCT_FONT = Font(name="微软雅黑", size=11, bold=True, color="7030A0")
 REPLENISHMENT_FOLLOW_BORDER_SIDE = Side(
     style="thick",
     color="4472C4",
@@ -399,6 +401,7 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
     sheet.row_dimensions[2].height = 30
     sheet.append(["样式示例", "标注名称", "出现位置", "含义与触发条件", "阅读与处理建议"])
     entries = [
+        ("浅紫底色／深紫文字", "新品·测款扶持", "补货计划及新品标记列", "运营状态日快照中302测款扶持；按国家类别、店铺和MSKU匹配，不限制补货量。", "新品单独复核；保留既有黄/红/橙及跟卖蓝色，标记列用紫字。状态日期见导出标注；待核不表示非新品。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
         ("黄色底色", "销量异常，请复核", "补货计划整行", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
         ("红色底色", "禁补店铺仍有补货量", "补货计划整行", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
         ("橙色底色", "销量异常＋禁补店铺", "补货计划整行", "同时触发黄色与红色条件，整行使用橙色。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
@@ -481,6 +484,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             width = 24
         elif column["name"] in {"low_margin_review_note", "qualifying_country_metrics", "export_annotations"}:
             width = 55 if column["name"] != "export_annotations" else 42
+        elif column["name"] == "new_product_mark":
+            width = 24
         elif column["name"] in {"capacity_note", "capacity_quota_summary", "capacity_product_note", "capacity_match_basis"}:
             width = 70
         elif column["name"] in {"capacity_group", "capacity_storage_type", "capacity_source_time", "capacity_measurement_source", "capacity_status_label"}:
@@ -501,7 +506,12 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             normalized_disabled_stores,
         )
         follow_replenishment_row = is_follow_replenishment_with_qty(row)
+        new_product_row = row.get("new_product_mark") == "新品·测款扶持"
         annotations = []
+        if new_product_row:
+            annotations.append(f"新品·测款扶持（状态日期：{row.get('operation_status_date') or '待核'}）")
+        elif row.get("new_product_mark") == "新品状态待核":
+            annotations.append(row.get("new_product_note") or "新品状态待核")
         if row.get("replenish_block_reason") == "清货名单，禁止补货":
             annotations.append("清货名单，补货数量已置零")
         if highlight_row:
@@ -530,6 +540,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             row_fill = REPLENISHMENT_SALES_CONCENTRATION_FILL
         elif follow_replenishment_row:
             row_fill = REPLENISHMENT_FOLLOW_FILL
+        elif new_product_row:
+            row_fill = REPLENISHMENT_NEW_PRODUCT_FILL
         for column_index, column in enumerate(columns, start=1):
             value = annotation_text if column["name"] == "export_annotations" else xlsx_cell_value(row.get(column["name"]), column["name"])
             if column["name"] == "low_margin_review_note" and isinstance(value, str):
@@ -546,6 +558,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
                 cell.number_format = "0.00"
             if row_fill:
                 cell.fill = row_fill
+            if column["name"] == "new_product_mark" and new_product_row:
+                cell.font = REPLENISHMENT_NEW_PRODUCT_FONT
             if column["name"].startswith("capacity_"):
                 if column["name"].endswith("_m3"):
                     cell.number_format = "0.00000000" if column["name"] == "capacity_unit_volume_m3" else "0.000000"

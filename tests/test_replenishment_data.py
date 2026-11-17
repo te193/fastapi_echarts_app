@@ -121,6 +121,7 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
 
     def test_export_payload_queries_hidden_spike_metadata(self):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)
+        service._attach_new_product_export_marks = MagicMock()
         service._clearance_export_items = MagicMock(return_value=[])
         service.connect = MagicMock(return_value=FakeConnection([]))
         service._build_where = MagicMock(return_value=("cur_date = %(snapshot_date)s", {}))
@@ -132,6 +133,9 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
         )
 
         payload = service.get_export_payload(snapshot_date="2026-08-07", keyword="JC029b")
+
+        service._attach_new_product_export_marks.assert_called_once()
+        self.assertIn("new_product_mark", [column["name"] for column in payload["columns"]])
 
         selected_columns = service._export_items.call_args.args[5]
         self.assertNotIn("sales_spike_flag", [column["name"] for column in payload["columns"]])

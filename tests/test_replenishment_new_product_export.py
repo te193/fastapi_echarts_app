@@ -1,0 +1,99 @@
+from datetime import date
+from io import BytesIO
+from unittest.mock import MagicMock
+
+from openpyxl import load_workbook
+
+from app import main
+from app.services.replenishment_data import ReplenishmentDataService
+from app.services.query_cache import QueryCache
+
+
+def source_service(source_date, records=()):
+    service = ReplenishmentDataService.__new__(ReplenishmentDataService)
+    cursor = MagicMock()
+    cursor.fetchone.return_value = {"data_date": source_date}
+    cursor.fetchall.return_value = list(records)
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.cursor.return_value.__enter__.return_value = cursor
+    service.connect_source = MagicMock(return_value=connection)
+    return service, cursor
+
+
+def test_new_product_matches_exact_sales_identity_without_changing_quantity():
+    service, cursor = source_service(date(2026, 11, 16), [
+        {"country_category": "欧洲站", "store": "Demo", "msku": "NEW"},
+    ])
+    rows = [dict(country_category=site, seller_name_new=store, seller_sku_adj=sku,
+                 replenish_qty=qty) for site, store, sku, qty in [
+        ("欧洲站", " demo ", "NEW", 20), ("欧洲站", "other", "NEW", 20),
+        ("北美站", "Demo", "NEW", 20), ("欧洲站", "Demo", "OTHER", 20),
+        ("欧洲站", "Demo", "NEW", 0),
+    ]]
+    service._attach_new_product_export_marks(rows, date(2026, 11, 17))
+    assert [r["new_product_mark"] for r in rows] == ["新品·测款扶持", "", "", "", "新品·测款扶持"]
+    assert [r["replenish_qty"] for r in rows] == [20, 20, 20, 20, 0]
+    assert rows[0]["operation_status_date"] == "2026-11-16"
+    queries = " ".join(str(c.args[0]) for c in cursor.execute.call_args_list)
+    assert "status_id = 302" in queries
+    assert "entity_type = 'sales_key'" in queries
+    assert "label_period" not in queries
+    assert "evidence_json" not in queries
+    assert "data_date <= %s" in queries
+    assert cursor.execute.call_count == 2
+
+
+def test_absent_or_stale_snapshot_is_unknown_not_non_new():
+    for day in (None, date(2026, 11, 14)):
+        service, cursor = source_service(day)
+        rows = [{"replenish_qty": 10}]
+        service._attach_new_product_export_marks(rows, date(2026, 11, 17))
+        assert rows[0]["new_product_mark"] == "新品状态待核"
+        assert cursor.execute.call_count == 1
+
+
+def test_source_failure_does_not_silently_export_as_non_new():
+    service, _ = source_service(None)
+    service.connect_source.side_effect = OSError("source unavailable")
+    rows = [{"replenish_qty": 10, "country_category": "欧洲站", "seller_name_new": "Demo", "seller_sku_adj": "NEW"}]
+    service._attach_new_product_export_marks(rows, date(2026, 11, 17))
+    assert rows[0]["new_product_mark"] == "新品状态待核"
+    assert "读取失败" in rows[0]["new_product_note"]
+    assert rows[0]["replenish_qty"] == 10
+
+
+def test_empty_exports_skip_source_and_repeated_exports_reuse_bounded_cache():
+    service, cursor = source_service(date(2026, 11, 17))
+    service._query_cache = QueryCache(ttl=60, max_entries=128)
+    service._attach_new_product_export_marks([], date(2026, 11, 17))
+    service.connect_source.assert_not_called()
+    for _ in range(2):
+        service._attach_new_product_export_marks([
+            {"country_category": "欧洲站", "seller_name_new": "Demo", "seller_sku_adj": "OLD"}
+        ], date(2026, 11, 17))
+    assert cursor.execute.call_count == 2
+
+
+def test_export_new_product_purple_preserves_warnings_follow_outline_and_amounts():
+    rows = []
+    for flags in ({}, {"sales_spike_flag": 1}, {"seller_name_new": "blocked"},
+                  {"fllow_flag": "是"}, {"new_product_mark": ""}):
+        rows.append(dict({"seller_sku_adj": "NEW", "new_product_mark": "新品·测款扶持",
+                          "operation_status_date": "2026-11-16", "replenish_qty": 20,
+                          "support_replenish_level_sort": 1}, **flags))
+    columns = [{"name": name, "label": name} for name in
+               ("seller_sku_adj", "new_product_mark", "replenish_qty")]
+    wb = load_workbook(BytesIO(main.build_replenishment_xlsx({"columns": columns, "rows": rows}, {"blocked"})))
+    sheet = wb.active
+    assert sheet["A2"].fill.fgColor.rgb.endswith("EDE4F7")
+    assert sheet["B2"].font.color.rgb.endswith("7030A0")
+    assert sheet["A3"].fill.fgColor.rgb.endswith("FFF2CC")
+    assert sheet["A4"].fill.fgColor.rgb.endswith("F4CCCC")
+    assert sheet["A5"].fill.fgColor.rgb.endswith("DDEBF7")
+    assert sheet["A5"].border.top.color.rgb.endswith("4472C4")
+    assert sheet["A6"].fill.fill_type is None
+    assert "新品·测款扶持" in sheet["D2"].value
+    assert "2026-11-16" in sheet["D2"].value
+    assert all(sheet.cell(i, 3).value == 20 for i in range(2, 7))
+    assert any("测款扶持" in str(cell.value) for row in wb["颜色与标注说明"] for cell in row)

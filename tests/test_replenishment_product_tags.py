@@ -37,6 +37,7 @@ def test_empty_product_skus_do_not_query_source():
 
 def test_export_adds_product_tags_after_fetching_physical_columns():
     service = ReplenishmentDataService.__new__(ReplenishmentDataService)
+    service._attach_new_product_export_marks = MagicMock()
     service.connect = MagicMock()
     service._latest_date = MagicMock(return_value=date(2026, 9, 9))
     service._build_where = MagicMock(return_value=("1=1", {}))
