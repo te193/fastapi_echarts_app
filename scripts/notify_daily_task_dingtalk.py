@@ -824,10 +824,13 @@ def build_markdown(
     pricing_stdout = pricing_stdout or project_root / "logs" / "pricing-not-created.log"
     pricing_stderr = pricing_stderr or project_root / "logs" / "pricing-not-created.err.log"
     is_success = status == "success"
+    is_waiting = status == "waiting"
     replenishment_ready = is_success and stage == "replenishment"
     title = ("补货数据已跑完" if replenishment_ready else
-             "看板定时任务执行成功" if is_success else "看板定时任务执行失败")
-    icon = "✅" if is_success else "❌"
+             "看板定时任务执行成功" if is_success else
+             "远端数据未到齐，ETL等待中" if is_waiting else
+             "看板定时任务执行失败")
+    icon = "✅" if is_success else "⏳" if is_waiting else "❌"
     preflight_detail = _parse_log(preflight_stdout)
     dashboard_detail = _parse_log(dashboard_stdout)
     if pricing_stdout is not None:
@@ -888,6 +891,14 @@ def build_markdown(
         if total_seconds is not None:
             lines = [f"- 总耗时：{_format_duration(total_seconds)}"
                      if line.startswith("- 总耗时：") else line for line in lines]
+    elif is_waiting:
+        reason_lines = _extract_failure_reason_lines(_read_lines(preflight_stderr), error_message)
+        lines.extend([
+            "",
+            "- 远端数据尚未到齐，本轮 ETL 暂停等待。",
+            "- 数据源恢复后会继续进行预检，随后再运行后续更新。",
+            *reason_lines,
+        ])
     else:
         failed_stderr = {
             "source_preflight": preflight_stderr,
@@ -1031,7 +1042,7 @@ def print_utf8(text: str) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--status", choices=("success", "failed"), required=True)
+    parser.add_argument("--status", choices=("success", "waiting", "failed"), required=True)
     parser.add_argument("--stage", required=True)
     parser.add_argument("--exit-code", type=int, default=0)
     parser.add_argument("--run-stamp", required=True)

@@ -158,7 +158,9 @@ def test_summary_write_failure_still_allows_file_only_notifier(tmp_path,monkeypa
     result=runner.run_daily_update(project_root=tmp_path,steps=(runner.DEFAULT_STEPS[0],),
         step_executor=lambda *args:7,notifier=notices.append,emit=lambda _:None,sleep=lambda _:None)
     assert result.exit_code==7
-    assert [(notice.status,notice.stage) for notice in notices]==[('failed','source_preflight')]
+    assert [(notice.status,notice.stage) for notice in notices]==[
+        ('waiting','source_preflight'), ('failed','source_preflight')
+    ]
 
 
 def test_local_child_pid_and_output_are_observed_without_running_an_etl(tmp_path):

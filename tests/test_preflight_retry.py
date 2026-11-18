@@ -7,7 +7,7 @@ from etl import daily_update_runner as runner
 
 
 @pytest.mark.parametrize('codes', [(0,), (1, 0), (1, 2, 0), (1, 2, 7)])
-def test_preflight_retries_before_downstream_or_failure_notice(tmp_path, codes):
+def test_preflight_retries_after_early_waiting_notice_and_final_result(tmp_path, codes):
     calls, waits, notices = [], [], []
 
     def execute(command, stdout, stderr, emit):
@@ -15,7 +15,7 @@ def test_preflight_retries_before_downstream_or_failure_notice(tmp_path, codes):
         calls.append(module)
         if module == 'etl.dashboard_source_preflight':
             attempt = calls.count(module)
-            assert notices == []
+            assert len(notices) <= 1
             stdout.write_text(f'attempt {attempt}\n', encoding='utf-8')
             stderr.write_text(f'code {codes[attempt-1]}\n', encoding='utf-8')
             return codes[attempt-1]
@@ -23,7 +23,7 @@ def test_preflight_retries_before_downstream_or_failure_notice(tmp_path, codes):
         return 0
 
     def sleep(seconds):
-        assert notices == []
+        assert len(notices) == 1
         assert set(calls) == {'etl.dashboard_source_preflight'}
         waits.append(seconds)
 
@@ -37,10 +37,11 @@ def test_preflight_retries_before_downstream_or_failure_notice(tmp_path, codes):
     assert result.step_results[0].attempts == len(codes)
     if codes[-1]:
         assert calls == ['etl.dashboard_source_preflight']*3
-        assert [(n.status, n.stage) for n in notices] == [('failed', 'source_preflight')]
+        assert [(n.status, n.stage) for n in notices] == [('waiting', 'source_preflight'), ('failed', 'source_preflight')]
     else:
         assert calls[-1] == 'etl.dashboard_daily_update'
-        assert [(n.status, n.stage) for n in notices] == [('success', 'all')]
+        expected = [('waiting', 'source_preflight'), ('success', 'all')] if len(codes) > 1 else [('success', 'all')]
+        assert [(n.status, n.stage) for n in notices] == expected
     for attempt in range(1, len(codes)+1):
         archived = tmp_path / 'logs' / f'etl_source_preflight_run_20261105_083000.attempt{attempt}.log'
         assert archived.read_text(encoding='utf-8') == f'attempt {attempt}\n'

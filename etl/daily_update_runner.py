@@ -697,6 +697,7 @@ def run_daily_update(
 
         child_exit_confirmed=True
         attempts = 0
+        waiting_notice_sent = False
         try:
             if not dry_run:
                 from etl.daily_update_guard import check_stage_disk
@@ -725,7 +726,17 @@ def run_daily_update(
                         archive.write_bytes(path.read_bytes())
                 if exit_code == 0 or attempts == max_attempts:
                     break
-                emit(f"[等待重试] 预检未通过（退出码 {exit_code}），15 分钟后进行第 {attempts + 1}/{max_attempts} 次检查；暂不发送失败通知。")
+                if step.key == 'source_preflight' and not waiting_notice_sent:
+                    waiting_notice_sent = True
+                    notify(NotificationRequest(
+                        status='waiting', stage=step.stage, exit_code=exit_code,
+                        run_stamp=run_stamp,
+                        error_message=(
+                            f"远端数据预检第 {attempts}/{max_attempts} 次未通过，"
+                            f"{15} 分钟后进行第 {attempts + 1}/{max_attempts} 次检查。"
+                        ),
+                    ))
+                emit(f"[等待重试] 预检未通过（退出码 {exit_code}），15 分钟后进行第 {attempts + 1}/{max_attempts} 次检查。")
                 sleep(15 * 60)
         except Exception as exc:
             child_exit_confirmed=False
