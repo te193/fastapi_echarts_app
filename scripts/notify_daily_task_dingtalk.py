@@ -20,6 +20,8 @@ from urllib import parse, request
 
 MAX_MARKDOWN_CHARS = 15000
 MAX_RESULT_LINES = 140
+DINGTALK_RATE_LIMIT_CODE = 410100
+DINGTALK_RATE_LIMIT_DELAYS = (20, 45)
 RESULT_PREFIXES = ("[success]", "[failed]", "[skip]", "[warn]", "[info]")
 PLAN_LINE_RE = re.compile(r"^\s*([a-z_]+)\s*:\s*(.+?)\s*$", re.IGNORECASE)
 ROW_COUNT_RE = re.compile(r"(?:affected_rows|rows)=(-?\d+)")
@@ -930,12 +932,18 @@ def build_markdown(
     )
 
 
+class DingTalkRateLimitError(RuntimeError):
+    pass
+
+
 def _validate_dingtalk_response(body: str) -> None:
     try:
         result = json.loads(body)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"DingTalk returned non-JSON response: {body[:200]}") from exc
 
+    if result.get("errcode") == DINGTALK_RATE_LIMIT_CODE:
+        raise DingTalkRateLimitError(f"DingTalk send failed: {result}")
     if result.get("errcode") != 0:
         raise RuntimeError(f"DingTalk send failed: {result}")
 
@@ -975,12 +983,12 @@ def _send_markdown_with_curl(signed_webhook: str, payload: str) -> None:
 
 
 def send_markdown(webhook: str, payload: str, secret: str | None = None) -> None:
-    signed_webhook = build_signed_webhook(webhook, secret)
     last_transport_error: Exception | None = None
+    max_attempts = len(DINGTALK_RATE_LIMIT_DELAYS) + 1
 
-    for attempt in range(3):
+    for attempt in range(max_attempts):
         req = request.Request(
-            signed_webhook,
+            build_signed_webhook(webhook, secret),
             data=payload.encode("utf-8"),
             headers={"Content-Type": "application/json; charset=utf-8"},
             method="POST",
@@ -990,13 +998,23 @@ def send_markdown(webhook: str, payload: str, secret: str | None = None) -> None
                 body = response.read().decode("utf-8", errors="replace")
             _validate_dingtalk_response(body)
             return
+        except DingTalkRateLimitError:
+            if attempt == max_attempts - 1:
+                raise
+            delay = DINGTALK_RATE_LIMIT_DELAYS[attempt]
+            print(
+                f"钉钉限流（{DINGTALK_RATE_LIMIT_CODE}），{delay} 秒后重试。",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
         except (OSError, TimeoutError) as exc:
             last_transport_error = exc
-            if attempt < 2:
+            if attempt < max_attempts - 1:
                 time.sleep(attempt + 1)
 
     try:
-        _send_markdown_with_curl(signed_webhook, payload)
+        _send_markdown_with_curl(build_signed_webhook(webhook, secret), payload)
     except Exception as curl_exc:
         raise RuntimeError(
             f"DingTalk transports failed; Python: {last_transport_error}; curl: {curl_exc}"

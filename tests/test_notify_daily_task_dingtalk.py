@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 from urllib.error import URLError
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -106,6 +106,33 @@ def test_build_signed_webhook_adds_timestamp_and_signature():
     assert "access_token=abc" in url
     assert "timestamp=1234567890" in url
     assert "sign=" in url
+
+
+@pytest.mark.parametrize("last_code", [0, 410100, 310000])
+def test_send_markdown_retries_rate_limit_and_respects_final_response(monkeypatch, last_code):
+    statuses = [410100, last_code] if last_code == 310000 else [410100, 410100, last_code]
+    response = Mock()
+    context = Mock()
+    context.__enter__ = Mock(return_value=response)
+    context.__exit__ = Mock(return_value=False)
+    response.read.side_effect = [json.dumps({"errcode": code}).encode() for code in statuses]
+    send = Mock(return_value=context)
+    sleep = Mock()
+    fallback = Mock()
+    monkeypatch.setattr(notifier.request, "urlopen", send)
+    monkeypatch.setattr(notifier.time, "sleep", sleep)
+    monkeypatch.setattr(notifier, "_send_markdown_with_curl", fallback)
+
+    webhook = "https://example.invalid/never-send"
+    if last_code == 0:
+        send_markdown(webhook, "{}")
+    else:
+        with pytest.raises(RuntimeError, match=str(last_code)):
+            send_markdown(webhook, "{}")
+
+    assert send.call_count == len(statuses)
+    assert sleep.call_args_list == [call(20), call(45)][:len(statuses) - 1]
+    fallback.assert_not_called()
 
 
 def test_send_markdown_falls_back_to_curl_after_python_ssl_retries():
