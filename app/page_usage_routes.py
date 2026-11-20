@@ -18,6 +18,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 templates = Jinja2Templates(directory=str(Path(__file__).parent / 'templates'))
 templates.env.globals['label_update_policy'] = label_update_policy
+from . import dashboard_update_policy
+templates.env.globals['dashboard_update_policy'] = dashboard_update_policy
 
 
 class Visit(BaseModel):

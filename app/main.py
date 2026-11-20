@@ -255,6 +255,8 @@ app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 from . import label_update_policy
 templates.env.globals['label_update_policy'] = label_update_policy
+from . import dashboard_update_policy
+templates.env.globals['dashboard_update_policy'] = dashboard_update_policy
 
 
 class AdjustmentDayNotePayload(BaseModel):

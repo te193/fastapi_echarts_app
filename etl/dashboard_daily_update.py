@@ -3974,6 +3974,20 @@ def parse_steps(raw_steps: str) -> list[str]:
     return names
 
 
+def apply_frozen_step_policy(step_names: Iterable[str]) -> list[str]:
+    """Keep frozen dashboard snapshots available for reading without refreshing them."""
+    from app import dashboard_update_policy
+
+    selected = list(step_names)
+    skipped = [name for name in selected if name in dashboard_update_policy.FROZEN_ETL_STEPS]
+    for name in skipped:
+        print(
+            f"[skipped] {name}: {dashboard_update_policy.FROZEN_MESSAGE} "
+            f"冻结日期：{dashboard_update_policy.FROZEN_SINCE}"
+        )
+    return [name for name in selected if name not in dashboard_update_policy.FROZEN_ETL_STEPS]
+
+
 def build_params(args: argparse.Namespace) -> dict[str, object]:
     if args.period_days < 1:
         raise SystemExit("period_days must be at least 1")
@@ -4083,7 +4097,7 @@ def main() -> None:
     if args.batch_size < 1:
         raise SystemExit("batch_size must be at least 1")
 
-    step_names = parse_steps(args.steps)
+    step_names = apply_frozen_step_policy(parse_steps(args.steps))
     params = build_params(args)
     schemas = build_schema_config()
     print_plan(step_names, params, schemas)

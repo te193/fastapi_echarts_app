@@ -11,6 +11,8 @@ router=APIRouter()
 templates=Jinja2Templates(directory=str(Path(__file__).parent/'templates'))
 from . import label_update_policy
 templates.env.globals['label_update_policy'] = label_update_policy
+from . import dashboard_update_policy
+templates.env.globals['dashboard_update_policy'] = dashboard_update_policy
 logger=logging.getLogger(__name__)
 
 
