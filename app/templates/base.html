@@ -18,9 +18,11 @@
   {% block extra_head %}{% endblock %}
   {% if (label_update_policy.LABEL_UPDATES_FROZEN and page in ['label_hub', 'country_label_hub', 'label_analysis']) or (dashboard_update_policy.DASHBOARD_UPDATES_FROZEN and page in dashboard_update_policy.FROZEN_PAGE_IDS) %}
   <style>
-    .label-freeze-notice { position: relative; z-index: 32; margin: 0 0 20px; padding: 16px 20px; border: 1px solid #d9b86c; border-left: 4px solid #b58121; border-radius: 10px; background: #fff8e8; color: #694b15; line-height: 1.65; }
-    .label-freeze-notice strong { display: block; font-size: 17px; }
-    .label-freeze-notice p { margin: 4px 0 0; }
+    .freeze-notice { display: flex; align-items: center; gap: 11px; min-height: 44px; margin: 0 0 16px; padding: 9px 14px; border: 1px solid rgba(95, 132, 165, 0.2); border-left: 3px solid #6d98bd; border-radius: 12px; background: linear-gradient(90deg, rgba(245, 249, 253, 0.96), rgba(252, 253, 255, 0.9)); box-shadow: 0 4px 14px rgba(46, 74, 104, 0.06); color: #36516b; line-height: 1.4; }
+    .freeze-notice::before { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #779cbd; box-shadow: 0 0 0 4px rgba(119, 156, 189, 0.14); content: ""; }
+    .freeze-notice strong { flex: 0 0 auto; font-size: 13px; font-weight: 800; letter-spacing: 0.02em; }
+    .freeze-notice p { margin: 0; color: #6a8298; font-size: 12px; }
+    @media (max-width: 720px) { .freeze-notice { align-items: flex-start; flex-wrap: wrap; gap: 6px 10px; } .freeze-notice p { flex-basis: 100%; padding-left: 19px; } }
     .label-hub-refresh-action:disabled { opacity: .6; cursor: not-allowed; }
   </style>
   {% endif %}
@@ -153,15 +155,15 @@
     <main class="main-content{% if page in ['label_hub', 'country_label_hub'] %} page-loading{% endif %}"{% if page in ['label_hub', 'country_label_hub'] %} aria-busy="true"{% endif %}>
       <div class="page-shell">
         {% if label_update_policy.LABEL_UPDATES_FROZEN and page in ['label_hub', 'country_label_hub', 'label_analysis'] %}
-        <aside class="label-freeze-notice" role="status" aria-label="标签数据更新状态">
-          <strong>已冻结 · 停止更新</strong>
-          <p>自 {{ label_update_policy.FROZEN_SINCE }} 起，标签相关数据不再更新。当前保留已发布的历史结果，数据日期以各页面显示为准。</p>
+        <aside class="freeze-notice" role="status" aria-label="标签数据更新状态">
+          <strong>数据已停止更新</strong>
+          <p>自 {{ label_update_policy.FROZEN_SINCE }} 起，保留历史结果，页面不再生成新快照。</p>
         </aside>
         {% endif %}
         {% if dashboard_update_policy.DASHBOARD_UPDATES_FROZEN and page in dashboard_update_policy.FROZEN_PAGE_IDS %}
-        <aside class="label-freeze-notice" role="status" aria-label="页面数据更新状态">
-          <strong>已停止更新数据</strong>
-          <p>自 {{ dashboard_update_policy.FROZEN_SINCE }} 起，该页面不再生成新的数据快照。页面和历史结果保留，数据日期以页面显示为准。</p>
+        <aside class="freeze-notice" role="status" aria-label="页面数据更新状态">
+          <strong>数据已停止更新</strong>
+          <p>自 {{ dashboard_update_policy.FROZEN_SINCE }} 起，保留历史结果，页面不再生成新快照。</p>
         </aside>
         {% endif %}
         {% block content %}{% endblock %}
