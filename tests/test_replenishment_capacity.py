@@ -12,10 +12,26 @@ from openpyxl import load_workbook
 
 from app import main
 from app.services.replenishment_capacity import (
-    CAPACITY_COLUMNS, FT3_TO_M3, ReplenishmentCapacityService, dimensions_m3, evaluate_capacity, volume_m3,
+    CAPACITY_COLUMNS, FT3_TO_M3, ReplenishmentCapacityService, dimensions_m3, evaluate_capacity,
+    _fee_fallback_mskus, volume_m3,
 )
 
 DAY = date(2026, 10, 14)
+
+
+def test_fee_fallback_skips_products_with_actual_type_and_listing_volume():
+    rows = [{"seller_sku_adj": "msku", "max_sku": "sku"}]
+    source = {
+        "warehouse_types": [{"msku": "msku", "storage_type": "标准"}],
+        "listing_dimensions": [{
+            "seller_sku": "msku",
+            "dimension_info": '[{"package_length":"10","package_width":"10","package_height":"10",'
+                               '"package_length_units_type":"centimeter","package_width_units_type":"centimeter",'
+                               '"package_height_units_type":"centimeter"}]',
+        }],
+        "packages": [],
+    }
+    assert _fee_fallback_mskus(rows, source) == set()
 
 
 def test_slow_capacity_source_cannot_block_replenishment_or_modify_quantities():
@@ -82,7 +98,7 @@ def test_capacity_lookup_does_not_rescan_large_tables_per_200_products():
     ReplenishmentCapacityService(lambda: conn)._load(rows, DAY)
     for table in ("lx_statistics_storage_fee_month", "lx_sales_mws_listing", "FBA库存明细"):
         queries = [call for call in cursor.execute.call_args_list if table in call.args[0] and " in (" in call.args[0]]
-        assert len(queries) == 1
+        assert len(queries) == (0 if table == "lx_statistics_storage_fee_month" else 1)
 
 
 def test_excel_export_reuses_alignment_styles_instead_of_allocating_per_cell():

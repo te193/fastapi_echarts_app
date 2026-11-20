@@ -4,7 +4,7 @@ from __future__ import annotations
 from calendar import monthrange
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from copy import deepcopy
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import json
 from typing import Any, Callable
@@ -142,6 +142,33 @@ def _day(value: Any) -> date | None:
         return date.fromisoformat(str(value)[:10])
     except ValueError:
         return None
+
+
+def _fee_fallback_mskus(rows: list[dict], source: dict) -> set[str]:
+    """Return products that still need the optional storage-fee fallback."""
+    actual_types: dict[str, set[str]] = {}
+    for record in source.get("warehouse_types", []):
+        msku = str(record.get("msku") or "")
+        storage_type = STORAGE_TYPES.get(str(record.get("storage_type") or "").strip().casefold())
+        if msku and storage_type:
+            actual_types.setdefault(msku, set()).add(storage_type)
+    listing_volume_mskus = {
+        str(record.get("seller_sku") or "")
+        for record in source.get("listing_dimensions", [])
+        if _listing_volume(record) is not None
+    }
+    package_volume_skus = {
+        str(record.get("sku") or "")
+        for record in source.get("packages", [])
+        if dimensions_m3(record, ("cg_package_length", "cg_package_width", "cg_package_height"), "cm") is not None
+    }
+    fallback = set()
+    for row in rows:
+        msku = str(row.get("seller_sku_adj") or row.get("msku") or "")
+        sku = str(row.get("max_sku") or row.get("sku") or "")
+        if len(actual_types.get(msku, set())) != 1 or (msku not in listing_volume_mskus and sku not in package_volume_skus):
+            fallback.add(msku)
+    return fallback - {""}
 
 
 def _text(value: Any) -> str:
@@ -491,7 +518,6 @@ class ReplenishmentCapacityService:
             row.update(result)
 
     def _load(self, rows: list[dict], snapshot: date) -> dict:
-        cutoff = datetime.combine(snapshot + timedelta(days=1), time.min)
         current_day = datetime.now(timezone(timedelta(hours=8))).date()
         archive = snapshot.strftime("%Y-%m") < current_day.strftime("%Y-%m")
         with self.connect() as conn, conn.cursor() as cursor:
@@ -521,15 +547,7 @@ class ReplenishmentCapacityService:
                 sellers, _ = _matching_sellers(site, store, countries, source)
                 listing_targets.setdefault(msku, set()).update(str(s["sid"]) for s in sellers)
             source["fees"], source["packages"], source["warehouse_types"], source["listing_dimensions"] = [], [], [], []
-            fee_months = query("select max(month_of_charge) as report_month from dwd_datasync.lx_statistics_storage_fee_month where month_of_charge<=%s and create_time<%s", (snapshot.strftime("%Y-%m"), cutoff))
-            report_month = fee_months[0].get("report_month") if fee_months else None
             jobs = []
-            for offset in range(0, len(mskus), SOURCE_KEY_BATCH_SIZE):
-                if not report_month:
-                    break
-                keys = mskus[offset:offset+SOURCE_KEY_BATCH_SIZE]
-                placeholders = ",".join(["%s"] * len(keys))
-                jobs.append(("fees", f"select seller_name, country, seller_sku, product_size_tier, longest_side, median_side, shortest_side, measurement_units, item_volume, volume_units, month_of_charge from dwd_datasync.lx_statistics_storage_fee_month where seller_sku in ({placeholders}) and month_of_charge=%s and create_time<%s", (*keys, report_month, cutoff)))
             for offset in range(0, len(mskus), SOURCE_KEY_BATCH_SIZE):
                 keys = mskus[offset:offset+SOURCE_KEY_BATCH_SIZE]
                 placeholders = ",".join(["%s"] * len(keys))
@@ -551,7 +569,10 @@ class ReplenishmentCapacityService:
                 keys = skus[offset:offset+SOURCE_KEY_BATCH_SIZE]
                 placeholders = ",".join(["%s"] * len(keys))
                 jobs.append(("packages", f"select sku, cg_package_length, cg_package_width, cg_package_height from dwd_datasync.lx_product_local_product_info where sku in ({placeholders})", keys))
-        self._load_source_queries(source, jobs)
+            self._load_source_queries(source, jobs)
+            fee_mskus = _fee_fallback_mskus(rows, source)
+            if fee_mskus:
+                source["fee_note"] = "仓储费表为慢速备用来源，本次优先使用库存类型、Listing和包装尺寸"
         return source
 
     def _context(self, row: dict, source: dict) -> dict:
@@ -634,6 +655,8 @@ class ReplenishmentCapacityService:
             context["match_basis"] += "；店铺名称沿用补货ETL的首段匹配规则"
         if source.get("group_note"):
             context["match_basis"] += "；" + source["group_note"]
+        if source.get("fee_note"):
+            context["match_basis"] += "；" + source["fee_note"]
         metadata = candidates or limits
         if metadata:
             # Preserve all source information even without a product type or a shared group.
