@@ -23,20 +23,25 @@ def source_service(source_date, records=()):
 
 def test_new_product_matches_exact_sales_identity_without_changing_quantity():
     service, cursor = source_service(date(2026, 11, 16), [
-        {"country_category": "欧洲站", "store": "Demo", "msku": "NEW"},
+        {"country_category": "欧洲站", "store": "Demo", "msku": "NEW",
+         "status_id": 302, "status_name": "测款扶持"},
+        {"country_category": "欧洲站", "store": "Demo", "msku": "NORMAL",
+         "status_id": 301, "status_name": "正常在售"},
     ])
     rows = [dict(country_category=site, seller_name_new=store, seller_sku_adj=sku,
                  replenish_qty=qty) for site, store, sku, qty in [
         ("欧洲站", " demo ", "NEW", 20), ("欧洲站", "other", "NEW", 20),
         ("北美站", "Demo", "NEW", 20), ("欧洲站", "Demo", "OTHER", 20),
-        ("欧洲站", "Demo", "NEW", 0),
+        ("欧洲站", "Demo", "NEW", 0), ("欧洲站", "Demo", "NORMAL", 20),
     ]]
     service._attach_new_product_export_marks(rows, date(2026, 11, 17))
-    assert [r["new_product_mark"] for r in rows] == ["新品·测款扶持", "", "", "", "新品·测款扶持"]
-    assert [r["replenish_qty"] for r in rows] == [20, 20, 20, 20, 0]
+    assert [r["new_product_mark"] for r in rows] == ["新品·测款扶持", "", "", "", "新品·测款扶持", ""]
+    assert [r["operation_status"] for r in rows] == ["测款扶持", "运营状态待核", "运营状态待核", "运营状态待核", "测款扶持", "正常在售"]
+    assert [r["replenish_qty"] for r in rows] == [20, 20, 20, 20, 0, 20]
     assert rows[0]["operation_status_date"] == "2026-11-16"
     queries = " ".join(str(c.args[0]) for c in cursor.execute.call_args_list)
-    assert "status_id = 302" in queries
+    assert "status_id = 302" not in queries
+    assert "status_name" in queries
     assert "entity_type = 'sales_key'" in queries
     assert "label_period" not in queries
     assert "evidence_json" not in queries
@@ -50,6 +55,7 @@ def test_absent_or_stale_snapshot_is_unknown_not_non_new():
         rows = [{"replenish_qty": 10}]
         service._attach_new_product_export_marks(rows, date(2026, 11, 17))
         assert rows[0]["new_product_mark"] == "新品状态待核"
+        assert rows[0]["operation_status"] == "运营状态待核"
         assert cursor.execute.call_count == 1
 
 
@@ -59,6 +65,7 @@ def test_source_failure_does_not_silently_export_as_non_new():
     rows = [{"replenish_qty": 10, "country_category": "欧洲站", "seller_name_new": "Demo", "seller_sku_adj": "NEW"}]
     service._attach_new_product_export_marks(rows, date(2026, 11, 17))
     assert rows[0]["new_product_mark"] == "新品状态待核"
+    assert rows[0]["operation_status"] == "运营状态待核"
     assert "读取失败" in rows[0]["new_product_note"]
     assert rows[0]["replenish_qty"] == 10
 

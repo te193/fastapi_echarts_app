@@ -608,6 +608,7 @@ class ReplenishmentDataService:
             columns.insert(tag_index, {"name": "product_tags", "label": "产品标签"})
             self._attach_new_product_export_marks(rows, selected_date)
             columns.insert(tag_index + 1, {"name": "new_product_mark", "label": "新品标记"})
+            columns.insert(tag_index + 2, {"name": "operation_status", "label": "运营状态"})
             columns.extend(dict(column) for column in CAPACITY_COLUMNS)
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
                     "clearance_rows": clearance_rows}
@@ -624,21 +625,31 @@ class ReplenishmentDataService:
                     where data_date <= %s""", (selected_date,))
                 source_date = (cursor.fetchone() or {}).get("data_date")
                 if source_date is None or (selected_date - source_date).days > 1:
-                    return source_date, None
-                cursor.execute("""select country_category, store, msku
+                    return source_date, None, None
+                cursor.execute("""select country_category, store, msku, status_id, status_name
                     from dws_datasync.dws_product_operation_status_daily
-                    where data_date = %s and status_id = 302 and entity_type = 'sales_key'""",
+                    where data_date = %s and entity_type = 'sales_key'""",
                     (source_date,))
-                keys = {tuple(str(record.get(field) or "").strip().casefold()
-                              for field in ("country_category", "store", "msku"))
-                        for record in cursor.fetchall()}
-                return source_date, keys
+                records = cursor.fetchall()
+                status_by_key = {}
+                new_product_keys = set()
+                for record in records:
+                    key = tuple(str(record.get(field) or "").strip().casefold()
+                                for field in ("country_category", "store", "msku"))
+                    if not all(key):
+                        continue
+                    status_name = str(record.get("status_name") or "").strip()
+                    if status_name:
+                        status_by_key[key] = status_name
+                    if to_int(record.get("status_id")) == 302:
+                        new_product_keys.add(key)
+                return source_date, status_by_key, new_product_keys
 
-        source_date, keys = None, None
+        source_date, status_by_key, new_product_keys = None, None, None
         note = ""
         try:
-            source_date, keys = self._cached(("export_new_product_status", selected_date), load)
-            if keys is None:
+            source_date, status_by_key, new_product_keys = self._cached(("export_new_product_status", selected_date), load)
+            if status_by_key is None:
                 note = "运营状态快照缺失或超过一天未更新，需核对新品状态"
         except (pymysql.MySQLError, OSError):
             note = "运营状态读取失败，需核对新品状态"
@@ -650,10 +661,13 @@ class ReplenishmentDataService:
             if not all(key):
                 row["new_product_mark"] = "新品状态待核"
                 row["new_product_note"] = "链接信息不完整，无法核对新品状态"
-            elif keys is None:
+                row["operation_status"] = "运营状态待核"
+            elif status_by_key is None:
                 row["new_product_mark"] = "新品状态待核"
+                row["operation_status"] = "运营状态待核"
             else:
-                row["new_product_mark"] = "新品·测款扶持" if key in keys else ""
+                row["new_product_mark"] = "新品·测款扶持" if key in new_product_keys else ""
+                row["operation_status"] = status_by_key.get(key) or "运营状态待核"
 
     @staticmethod
     def _zero_clearance_quantities(rows: list[dict[str, Any]], clearance_rows: list[dict[str, Any]]) -> None:

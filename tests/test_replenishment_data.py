@@ -136,6 +136,7 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
 
         service._attach_new_product_export_marks.assert_called_once()
         self.assertIn("new_product_mark", [column["name"] for column in payload["columns"]])
+        self.assertIn("operation_status", [column["name"] for column in payload["columns"]])
 
         selected_columns = service._export_items.call_args.args[5]
         self.assertNotIn("sales_spike_flag", [column["name"] for column in payload["columns"]])
