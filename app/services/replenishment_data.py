@@ -647,20 +647,30 @@ class ReplenishmentDataService:
         with conn.cursor() as cursor:
             cursor.execute(
                 f"""
-                select
-                    country_category,
-                    seller_name_new,
-                    seller_sku_adj,
-                    count(distinct snapshot_date) as inventory_snapshot_days,
-                    max(case when coalesce(afn_fulfillable_quantity, 0) <> 0 then 1 else 0 end)
-                        as has_sellable_inventory,
-                    max(case when coalesce(stock_up_num, 0) <> 0 then 1 else 0 end)
-                        as has_in_transit_inventory
-                from dashboard_inventory_daily_snapshot
-                where snapshot_date between date_sub(%(snapshot_date)s, interval 29 day)
-                    and %(snapshot_date)s
-                  and ({' or '.join(predicates)})
-                group by country_category, seller_name_new, seller_sku_adj
+                with period_dates as (
+                    select count(distinct snapshot_date) as period_snapshot_days
+                    from dashboard_inventory_daily_snapshot
+                    where snapshot_date between date_sub(%(snapshot_date)s, interval 29 day)
+                        and %(snapshot_date)s
+                ), inventory_history as (
+                    select
+                        country_category,
+                        seller_name_new,
+                        seller_sku_adj,
+                        count(distinct snapshot_date) as inventory_snapshot_days,
+                        max(case when coalesce(afn_fulfillable_quantity, 0) <> 0 then 1 else 0 end)
+                            as has_sellable_inventory,
+                        max(case when coalesce(stock_up_num, 0) <> 0 then 1 else 0 end)
+                            as has_in_transit_inventory
+                    from dashboard_inventory_daily_snapshot
+                    where snapshot_date between date_sub(%(snapshot_date)s, interval 29 day)
+                        and %(snapshot_date)s
+                      and ({' or '.join(predicates)})
+                    group by country_category, seller_name_new, seller_sku_adj
+                )
+                select h.*, d.period_snapshot_days
+                from inventory_history h
+                cross join period_dates d
                 """,
                 params,
             )
@@ -681,7 +691,9 @@ class ReplenishmentDataService:
                     row.get("seller_sku_adj"),
                 )
             )
-            if not item or int(item.get("inventory_snapshot_days") or 0) < 30:
+            if not item or int(item.get("period_snapshot_days") or 0) <= 0:
+                continue
+            if int(item.get("inventory_snapshot_days") or 0) != int(item.get("period_snapshot_days") or 0):
                 continue
             row["followed_zero_inventory_30d"] = (
                 int(item.get("has_sellable_inventory") or 0) == 0
