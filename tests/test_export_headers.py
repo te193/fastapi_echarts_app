@@ -326,11 +326,12 @@ class ExportHeaderTests(unittest.TestCase):
             row[field] = "否" if field == "followed_flag" else (False if field == "followed_zero_inventory_30d" else 1)
             self.assertFalse(main.is_followed_original_without_recent_activity(row))
 
-    def test_replenishment_xlsx_marks_follow_rows_with_blue_outline_without_fill(self):
+    def test_replenishment_xlsx_marks_follow_skus_and_preserves_warning_fills(self):
         payload = {
             "columns": [
                 {"name": "seller_name_new", "label": "Store"},
                 {"name": "seller_sku_adj", "label": "MSKU"},
+                {"name": "max_sku", "label": "SKU"},
                 {"name": "fllow_flag", "label": "Follow"},
                 {"name": "replenish_qty", "label": "Replenish Qty"},
             ],
@@ -338,6 +339,7 @@ class ExportHeaderTests(unittest.TestCase):
                 {
                     "seller_name_new": "booyee",
                     "seller_sku_adj": "BLUE-1",
+                    "max_sku": "SKU-1",
                     "fllow_flag": "是",
                     "replenish_qty": 50,
                     "support_replenish_level_sort": 1,
@@ -393,17 +395,21 @@ class ExportHeaderTests(unittest.TestCase):
         }
         for row_index, expected_fill in expected_fills.items():
             self.assertTrue(
-                all(cell.fill.fgColor.rgb.endswith(expected_fill) for cell in worksheet[row_index])
+                all(cell.fill.fgColor.rgb.endswith(expected_fill) for cell in worksheet[row_index][:-1])
             )
+            self.assertTrue(worksheet.cell(row_index, 6).fill.fgColor.rgb.endswith("9DC3E6"))
             self.assertTrue(
                 all(cell.border.top.color.rgb.endswith("4472C4") for cell in worksheet[row_index])
             )
             self.assertTrue(
                 all(cell.border.bottom.color.rgb.endswith("4472C4") for cell in worksheet[row_index])
             )
-        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[2]))
+        for address in ("B2", "C2", "F2"):
+            self.assertTrue(worksheet[address].fill.fgColor.rgb.endswith("9DC3E6"), address)
+        for address in ("A2", "D2", "E2"):
+            self.assertIsNone(worksheet[address].fill.fill_type)
         self.assertTrue(worksheet["A2"].border.left.color.rgb.endswith("4472C4"))
-        self.assertTrue(worksheet["E2"].border.right.color.rgb.endswith("4472C4"))
+        self.assertTrue(worksheet["F2"].border.right.color.rgb.endswith("4472C4"))
         self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[3]))
         self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
 
@@ -436,7 +442,9 @@ class ExportHeaderTests(unittest.TestCase):
         }
         workbook = load_workbook(BytesIO(main.build_replenishment_xlsx(payload)))
         worksheet = workbook.active
-        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[2]))
+        self.assertTrue(worksheet["A2"].fill.fgColor.rgb.endswith("A2D5D0"))
+        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[2][1:-1]))
+        self.assertTrue(worksheet["G2"].fill.fgColor.rgb.endswith("A2D5D0"))
         self.assertTrue(all(cell.border.top.color.rgb.endswith("008C95") for cell in worksheet[2]))
         self.assertTrue(all(cell.border.bottom.color.rgb.endswith("008C95") for cell in worksheet[2]))
         self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
