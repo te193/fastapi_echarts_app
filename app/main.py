@@ -98,6 +98,14 @@ REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE = Side(
     style="thick",
     color="008C95",
 )
+REPLENISHMENT_FOLLOW_ANNOTATION_FILL = PatternFill(
+    fill_type="solid",
+    fgColor="9DC3E6",
+)
+REPLENISHMENT_FOLLOWED_INACTIVE_ANNOTATION_FILL = PatternFill(
+    fill_type="solid",
+    fgColor="A2D5D0",
+)
 REPLENISHMENT_EXPORT_HIDDEN_COLUMNS = {
     "onsale_sites",
     "unsale_sites",
@@ -431,8 +439,8 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
         ("黄色底色", "销量异常，请复核", "补货计划整行", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
         ("红色底色", "禁补店铺仍有补货量", "补货计划整行", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
         ("橙色底色", "销量异常＋禁补店铺", "补货计划整行", "同时触发黄色与红色条件，整行使用橙色。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
-        ("深蓝粗边框", "跟卖补货", "补货计划整行外框", "该行是跟卖链接且补货数量＞0，始终叠加深蓝框。", "蓝框表示跟卖属性，可与黄/红/橙底色同时出现。", None, None),
-        ("深青绿色粗边框", "被跟卖原链接无近期动销", "补货计划整行外框", "是否被跟卖为是，且计算周期内30天销量、FBA可售库存和FBA在途均为0。", "表示老店近期没有销量、可售库存或在途证据，需结合原链接和跟卖方复核；此标识不修改补货数量。", None, None),
+        ("深蓝粗边框／浅蓝标注底色", "跟卖补货", "补货计划整行外框及导出标注列", "该行是跟卖链接且补货数量＞0，整行叠加深蓝框，导出标注单元格使用浅蓝底色。", "在导出标注列按浅蓝底色筛选跟卖补货；同时有黄/红/橙预警时保留预警底色。", REPLENISHMENT_FOLLOW_ANNOTATION_FILL, None),
+        ("深青绿色粗边框／浅青标注底色", "被跟卖原链接无近期动销", "补货计划整行外框及导出标注列", "是否被跟卖为是，且计算周期内30天销量、FBA可售库存和FBA在途均为0。", "在导出标注列按浅青底色筛选停购候选；需结合原链接和跟卖方复核，此标识不修改补货数量。", REPLENISHMENT_FOLLOWED_INACTIVE_ANNOTATION_FILL, None),
         ("绿色文字", "低毛利，有满足条件的国家", "低毛利核查两列", "总角色为问题或瘦狗，且总日均销量＞1件/天、总毛利率＜5%；当前类别存在国家日均销量＞1件/天且毛利率＞5%。", "查看国家列的具体日销和毛利率；绿色不表示产品整体健康或审核通过。", None, "375623"),
         ("红色文字", "低毛利，无满足条件的国家", "低毛利核查两列", "满足同一总维度核查前提，但当前类别没有国家同时满足日均销量＞1件/天且毛利率＞5%。", "结合具体国家利润复核；没有国家记录按未经营跳过，不提示缺失国家。", None, "9C0006"),
         ("换行文字", "导出标注", "补货计划最后一列", "逐项列出本行实际触发的销量异常、禁补店铺、跟卖及低毛利说明，可同时存在。", "先读文字原因，再看底色或边框；此列始终保留，不受业务列选择影响。", None, None),
@@ -458,10 +466,10 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
             sheet.cell(index, 1).fill = fill
         if color:
             sheet.cell(index, 1).font = Font(name="微软雅黑", size=11, bold=True, color=color)
-        if sample in {"深蓝粗边框", "深青绿色粗边框"}:
+        if sample.startswith("深蓝粗边框") or sample.startswith("深青绿色粗边框"):
             border_side = (
                 REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE
-                if sample == "深青绿色粗边框"
+                if sample.startswith("深青绿色粗边框")
                 else REPLENISHMENT_FOLLOW_BORDER_SIDE
             )
             sheet.cell(index, 1).border = Border(left=border_side, right=border_side,
@@ -598,6 +606,11 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
                 cell.number_format = "0.00"
             if row_fill:
                 cell.fill = row_fill
+            if column["name"] == "export_annotations":
+                if followed_inactive_row:
+                    cell.fill = REPLENISHMENT_FOLLOWED_INACTIVE_ANNOTATION_FILL
+                elif follow_replenishment_row:
+                    cell.fill = REPLENISHMENT_FOLLOW_ANNOTATION_FILL
             if column["name"] == "new_product_mark" and new_product_row:
                 cell.font = REPLENISHMENT_NEW_PRODUCT_FONT
             if column["name"].startswith("capacity_"):
