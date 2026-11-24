@@ -381,45 +381,23 @@ def is_disabled_replenishment_store_with_qty(row: dict, disabled_stores: set[str
         return False
 
 
-def is_follow_replenishment_with_qty(row: dict) -> bool:
+def is_follow_link(row: dict) -> bool:
     follow_value = row.get("fllow_flag")
     if follow_value is None or isinstance(follow_value, bool):
         return False
     if isinstance(follow_value, str):
-        is_follow = follow_value.strip().casefold() in {"是", "yes", "true", "0", "0.0"}
-    else:
-        try:
-            is_follow = Decimal(str(follow_value)) == 0
-        except (ArithmeticError, TypeError, ValueError):
-            return False
-    if not is_follow:
-        return False
+        return follow_value.strip().casefold() in {"是", "yes", "true", "0", "0.0"}
     try:
-        return Decimal(str(row.get("replenish_qty") or 0)) > 0
+        return Decimal(str(follow_value)) == 0
     except (ArithmeticError, TypeError, ValueError):
         return False
 
 
-def is_followed_original_without_recent_activity(row: dict) -> bool:
-    followed_value = row.get("followed_flag")
-    if followed_value is None or isinstance(followed_value, bool):
-        is_followed = followed_value is True
-    elif isinstance(followed_value, str):
-        is_followed = followed_value.strip().casefold() in {"是", "yes", "true", "1", "1.0"}
-    else:
-        try:
-            is_followed = Decimal(str(followed_value)) == 1
-        except (ArithmeticError, TypeError, ValueError):
-            return False
-    if not is_followed:
-        return False
-    if row.get("followed_zero_inventory_30d") is not True:
+def is_follow_replenishment_with_qty(row: dict) -> bool:
+    if not is_follow_link(row):
         return False
     try:
-        sales_30d = row.get("final_sales_30d")
-        if sales_30d is None or (isinstance(sales_30d, str) and not sales_30d.strip()):
-            return False
-        return Decimal(str(sales_30d)) == 0
+        return Decimal(str(row.get("replenish_qty") or 0)) > 0
     except (ArithmeticError, TypeError, ValueError):
         return False
 
@@ -439,8 +417,8 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
         ("黄色底色", "销量异常，请复核", "补货计划整行", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
         ("红色底色", "禁补店铺仍有补货量", "补货计划整行", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
         ("橙色底色", "销量异常＋禁补店铺", "补货计划整行", "同时触发黄色与红色条件，整行使用橙色。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
-        ("深蓝粗边框／浅蓝底色", "跟卖补货", "补货计划整行", "跟卖链接且补货数量＞0时，整行加深蓝框并填浅蓝底色。已有预警或新品底色时优先显示原色，导出标注列显示浅蓝。", "在导出标注列按浅蓝底色筛选全部跟卖补货。", REPLENISHMENT_FOLLOW_FILL, None),
-        ("深青绿色粗边框／浅青底色", "被跟卖原链接无近期动销", "补货计划整行", "被跟卖原链接在计算周期内30天销量、FBA可售库存和FBA在途均为0时，整行加深青框并填浅青底色。已有预警或新品底色时优先显示原色，导出标注列显示浅青。", "在导出标注列按浅青底色筛选，结合原链接和跟卖方复核。", REPLENISHMENT_FOLLOWED_INACTIVE_FILL, None),
+        ("深蓝粗边框／浅蓝底色", "跟卖补货", "跟卖链接整行", "有补货量且未触发浅青标识的跟卖链接，整行加深蓝框并填浅蓝底色。已有预警或新品底色时优先显示原色，导出标注列显示浅蓝。", "在导出标注列按浅蓝底色筛选普通跟卖补货。", REPLENISHMENT_FOLLOW_FILL, None),
+        ("深青绿色粗边框／浅青底色", "跟卖链接的原链接近30天无销量和库存", "跟卖链接整行", "对应原链接的30天销量、FBA可售和在途逐日均为0，且每天都有记录时，跟卖链接整行加深青框并填浅青底色。已有预警或新品底色时优先显示原色，导出标注列显示浅青。", "在导出标注列按浅青底色筛选。", REPLENISHMENT_FOLLOWED_INACTIVE_FILL, None),
         ("绿色文字", "低毛利，有满足条件的国家", "低毛利核查两列", "总角色为问题或瘦狗，且总日均销量＞1件/天、总毛利率＜5%；当前类别存在国家日均销量＞1件/天且毛利率＞5%。", "查看国家列的具体日销和毛利率；绿色不表示产品整体健康或审核通过。", None, "375623"),
         ("红色文字", "低毛利，无满足条件的国家", "低毛利核查两列", "满足同一总维度核查前提，但当前类别没有国家同时满足日均销量＞1件/天且毛利率＞5%。", "结合具体国家利润复核；没有国家记录按未经营跳过，不提示缺失国家。", None, "9C0006"),
         ("换行文字", "导出标注", "补货计划最后一列", "逐项列出本行实际触发的销量异常、禁补店铺、跟卖及低毛利说明，可同时存在。", "先读文字原因，再看底色或边框；此列始终保留，不受业务列选择影响。", None, None),
@@ -552,8 +530,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             row,
             normalized_disabled_stores,
         )
-        followed_inactive_row = is_followed_original_without_recent_activity(row)
-        follow_replenishment_row = is_follow_replenishment_with_qty(row) and not followed_inactive_row
+        follow_origin_inactive_row = is_follow_link(row) and row.get("follow_origin_inactive_30d") is True
+        follow_replenishment_row = is_follow_replenishment_with_qty(row) and not follow_origin_inactive_row
         new_product_row = row.get("new_product_mark") == "新品·测款扶持"
         annotations = []
         if new_product_row:
@@ -567,8 +545,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
         if disabled_store_row:
             annotations.append("禁补店铺仍有补货量")
         follow_marker_fill = None
-        if followed_inactive_row:
-            annotations.append("被跟卖原链接无30天销量及FBA可售/在途（深青框）")
+        if follow_origin_inactive_row:
+            annotations.append("跟卖链接（原链接近30天销量、FBA可售及在途均为0）")
             follow_marker_fill = REPLENISHMENT_FOLLOWED_INACTIVE_FILL
         elif follow_replenishment_row:
             annotations.append("跟卖补货（深蓝框）")
@@ -631,7 +609,7 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
                 if value:
                     lines = sum(max(1, (len(part) + 27) // 28) for part in str(value).splitlines())
                     worksheet.row_dimensions[row_index].height = max(worksheet.row_dimensions[row_index].height, lines * 18 + 8)
-            if followed_inactive_row:
+            if follow_origin_inactive_row:
                 cell.border = followed_inactive_borders[column_index]
             elif follow_replenishment_row:
                 cell.border = follow_borders[column_index]

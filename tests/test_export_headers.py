@@ -314,18 +314,6 @@ class ExportHeaderTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertEqual(expected, main.is_follow_replenishment_with_qty(row))
 
-    def test_followed_original_inactive_marker_requires_all_three_zero_metrics(self):
-        base = {
-            "followed_flag": "是",
-            "final_sales_30d": 0,
-            "followed_zero_inventory_30d": True,
-        }
-        self.assertTrue(main.is_followed_original_without_recent_activity(base))
-        for field in ("followed_flag", "final_sales_30d", "followed_zero_inventory_30d"):
-            row = dict(base)
-            row[field] = "否" if field == "followed_flag" else (False if field == "followed_zero_inventory_30d" else 1)
-            self.assertFalse(main.is_followed_original_without_recent_activity(row))
-
     def test_replenishment_xlsx_fills_follow_rows_and_preserves_warning_fills(self):
         payload = {
             "columns": [
@@ -412,10 +400,11 @@ class ExportHeaderTests(unittest.TestCase):
         self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[3]))
         self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
 
-    def test_replenishment_xlsx_fills_inactive_followed_original_rows_with_teal(self):
+    def test_replenishment_xlsx_fills_follower_rows_with_teal_when_origin_is_inactive(self):
         payload = {
             "columns": [
                 {"name": "seller_sku_adj", "label": "MSKU"},
+                {"name": "fllow_flag", "label": "Follow"},
                 {"name": "followed_flag", "label": "Followed"},
                 {"name": "final_sales_30d", "label": "30d Sales"},
                 {"name": "afn_fulfillable_quantity", "label": "FBA Sellable"},
@@ -424,18 +413,20 @@ class ExportHeaderTests(unittest.TestCase):
             ],
             "rows": [
                 {
-                    "seller_sku_adj": "INACTIVE-1",
+                    "seller_sku_adj": "FOLLOW-1",
+                    "fllow_flag": "是",
+                    "followed_flag": "否",
+                    "final_sales_30d": 12,
+                    "follow_origin_inactive_30d": True,
+                    "replenish_qty": 0,
+                },
+                {
+                    "seller_sku_adj": "ORIGIN-1",
+                    "fllow_flag": "否",
                     "followed_flag": "是",
                     "final_sales_30d": 0,
                     "followed_zero_inventory_30d": True,
-                    "replenish_qty": 50,
-                },
-                {
-                    "seller_sku_adj": "ACTIVE-1",
-                    "followed_flag": "是",
-                    "final_sales_30d": 1,
-                    "followed_zero_inventory_30d": True,
-                    "replenish_qty": 50,
+                    "follow_origin_inactive_30d": True,
                 },
             ],
         }
@@ -448,7 +439,7 @@ class ExportHeaderTests(unittest.TestCase):
         self.assertTrue(all(cell.border.top.color.rgb.endswith("008C95") for cell in worksheet[2]))
         self.assertTrue(all(cell.border.bottom.color.rgb.endswith("008C95") for cell in worksheet[2]))
         self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
-        self.assertIn("被跟卖原链接无30天销量及FBA可售/在途", worksheet[2][6].value)
+        self.assertIn("原链接近30天销量、FBA可售及在途均为0", worksheet.cell(2, worksheet.max_column).value)
 
     def test_replenishment_xlsx_uses_red_and_orange_without_changing_yellow_rule(self):
         payload = {

@@ -286,7 +286,7 @@ def to_int(value: Any) -> int:
 
 
 def format_follow_status(value: Any) -> str:
-    return "是" if to_int(value) == 0 else "否"
+    return "是" if value is not None and to_int(value) == 0 else "否"
 
 
 def format_yes_no_status(value: Any) -> str:
@@ -589,7 +589,7 @@ class ReplenishmentDataService:
                 selected_columns,
                 period_metrics=period_metrics,
             )
-            self._attach_followed_zero_inventory_30d(conn, rows, selected_date)
+            self._attach_follow_origin_inactivity(conn, rows, selected_date)
             self._attach_low_margin_reviews(conn, rows, safe_category_period_days)
             columns.extend(dict(column) for column in REVIEW_COLUMNS)
             self._attach_product_tags(rows, "max_sku")
@@ -614,91 +614,72 @@ class ReplenishmentDataService:
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
                     "clearance_rows": clearance_rows}
 
-    def _attach_followed_zero_inventory_30d(
+    def _attach_follow_origin_inactivity(
         self,
         conn,
         rows: list[dict[str, Any]],
         selected_date: date,
     ) -> None:
-        """Mark followed originals whose full 30-day inventory history is zero."""
-        candidates = [
-            row for row in rows
-            if row.get("followed_flag") == "是"
-            and row.get("final_sales_30d") is not None
-        ]
+        """Read the mapped original's own activity and attach it to its follower."""
+        rows_by_origin: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for row in rows:
-            row["followed_zero_inventory_30d"] = False
-        if not candidates:
-            return
-
-        params: dict[str, Any] = {"snapshot_date": selected_date}
-        predicates = []
-        for index, row in enumerate(candidates):
-            key_fields = ("country_category", "seller_name_new", "seller_sku_adj")
-            predicates.append(
-                "(" + " and ".join(
-                    f"{field} = %(followed_inventory_{field}_{index})s"
-                    for field in key_fields
-                ) + ")"
-            )
-            for field in key_fields:
-                params[f"followed_inventory_{field}_{index}"] = row.get(field)
-
-        with conn.cursor() as cursor:
-            cursor.execute(
-                f"""
-                with period_dates as (
-                    select count(distinct snapshot_date) as period_snapshot_days
-                    from dashboard_inventory_daily_snapshot
-                    where snapshot_date between date_sub(%(snapshot_date)s, interval 29 day)
-                        and %(snapshot_date)s
-                ), inventory_history as (
-                    select
-                        country_category,
-                        seller_name_new,
-                        seller_sku_adj,
-                        count(distinct snapshot_date) as inventory_snapshot_days,
-                        max(case when coalesce(afn_fulfillable_quantity, 0) <> 0 then 1 else 0 end)
-                            as has_sellable_inventory,
-                        max(case when coalesce(stock_up_num, 0) <> 0 then 1 else 0 end)
-                            as has_in_transit_inventory
-                    from dashboard_inventory_daily_snapshot
-                    where snapshot_date between date_sub(%(snapshot_date)s, interval 29 day)
-                        and %(snapshot_date)s
-                      and ({' or '.join(predicates)})
-                    group by country_category, seller_name_new, seller_sku_adj
-                )
-                select h.*, d.period_snapshot_days
-                from inventory_history h
-                cross join period_dates d
-                """,
-                params,
-            )
-            history = {
-                (
-                    item.get("country_category"),
-                    item.get("seller_name_new"),
-                    item.get("seller_sku_adj"),
-                ): item
-                for item in cursor.fetchall()
-            }
-
-        for row in candidates:
-            item = history.get(
-                (
-                    row.get("country_category"),
-                    row.get("seller_name_new"),
-                    row.get("seller_sku_adj"),
-                )
-            )
-            if not item or int(item.get("period_snapshot_days") or 0) <= 0:
+            row["follow_origin_inactive_30d"] = False
+            if row.get("fllow_flag") != "是":
                 continue
-            if int(item.get("inventory_snapshot_days") or 0) != int(item.get("period_snapshot_days") or 0):
+            country = row.get("country_category")
+            store, _, msku = (row.get("follow_origin_link") or "").partition("/")
+            if not country or not store or not msku:
                 continue
-            row["followed_zero_inventory_30d"] = (
-                int(item.get("has_sellable_inventory") or 0) == 0
-                and int(item.get("has_in_transit_inventory") or 0) == 0
-            )
+            if (store, msku) != (row.get("seller_name_new"), row.get("seller_sku_adj")):
+                rows_by_origin.setdefault((country, store, msku), []).append(row)
+
+        origin_keys = list(rows_by_origin)
+        for offset in range(0, len(origin_keys), 200):
+            params: dict[str, Any] = {"snapshot_date": selected_date}
+            predicates = []
+            for index, (country, store, msku) in enumerate(origin_keys[offset:offset + 200]):
+                predicates.append(
+                    f"(country_category = %(country_{index})s and seller_name_new = %(store_{index})s "
+                    f"and seller_sku_adj = %(msku_{index})s)"
+                )
+                params.update({f"country_{index}": country, f"store_{index}": store, f"msku_{index}": msku})
+
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    with zero_inventory as (
+                        select country_category, seller_name_new, seller_sku_adj
+                        from dashboard_inventory_daily_snapshot
+                        where snapshot_date between date_sub(%(snapshot_date)s, interval 29 day)
+                            and %(snapshot_date)s
+                          and ({' or '.join(predicates)})
+                        group by country_category, seller_name_new, seller_sku_adj
+                        having count(distinct snapshot_date) = 30
+                           and min(case when afn_fulfillable_quantity = 0 and stock_up_num = 0
+                                        then 1 else 0 end) = 1
+                    ), sales_period as (
+                        select coalesce(max(period_end), date_sub(%(snapshot_date)s, interval 1 day)) as end_date
+                        from dashboard_replenishment_country_metrics
+                        where snapshot_date = %(snapshot_date)s and period_days = 30
+                    )
+                    select i.country_category, i.seller_name_new, i.seller_sku_adj
+                    from zero_inventory i
+                    join dashboard_product_performance_daily p
+                      on p.country_category = i.country_category
+                     and p.seller_name_new = i.seller_name_new
+                     and p.seller_sku_adj = i.seller_sku_adj
+                    cross join sales_period s
+                    where p.dt_date between date_sub(s.end_date, interval 29 day) and s.end_date
+                    group by i.country_category, i.seller_name_new, i.seller_sku_adj
+                    having count(distinct p.dt_date) = 30
+                       and min(case when p.sales_qty = 0 then 1 else 0 end) = 1
+                    """,
+                    params,
+                )
+                for item in cursor.fetchall():
+                    key = (item["country_category"], item["seller_name_new"], item["seller_sku_adj"])
+                    for row in rows_by_origin.get(key, []):
+                        row["follow_origin_inactive_30d"] = True
 
     def _attach_new_product_export_marks(self, rows: list[dict[str, Any]], selected_date: date) -> None:
         """Export-only, bounded status lookup; never change replenishment decisions."""

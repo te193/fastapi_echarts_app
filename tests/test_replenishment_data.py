@@ -298,7 +298,10 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
 
     def test_export_items_formats_follow_flag(self):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)
-        conn = FakeConnection([{"seller_sku_adj": "OYJ078a", "fllow_flag": 0, "followed_flag": 1}])
+        conn = FakeConnection([
+            {"seller_sku_adj": "OYJ078a", "fllow_flag": 0, "followed_flag": 1},
+            {"seller_sku_adj": "UNKNOWN", "fllow_flag": None, "followed_flag": 1},
+        ])
 
         rows = service._export_items(
             conn,
@@ -311,52 +314,48 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
 
         self.assertEqual("是", rows[0]["fllow_flag"])
         self.assertEqual("是", rows[0]["followed_flag"])
+        self.assertEqual("否", rows[1]["fllow_flag"])
 
-    def test_export_marks_followed_original_only_when_30_days_of_inventory_are_zero(self):
+    def test_export_attaches_origin_history_to_the_exact_follow_link(self):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)
         rows = [
             {
                 "country_category": "欧洲站",
-                "seller_name_new": "OldStore",
-                "seller_sku_adj": "MSKU-1",
-                "followed_flag": "是",
-                "final_sales_30d": 0,
+                "seller_name_new": "FollowStore",
+                "seller_sku_adj": "FOLLOW-1",
+                "fllow_flag": "是",
+                "follow_origin_link": "OldStore/MSKU-1",
+                "final_sales_30d": 15,
             },
             {
                 "country_category": "欧洲站",
-                "seller_name_new": "OtherStore",
-                "seller_sku_adj": "MSKU-2",
+                "seller_name_new": "OldStore",
+                "seller_sku_adj": "MSKU-1",
+                "fllow_flag": "否",
                 "followed_flag": "是",
-                "final_sales_30d": 0,
             },
+            {"country_category": "英国站", "fllow_flag": "是", "follow_origin_link": "OldStore/MSKU-1"},
+            {"country_category": "欧洲站", "fllow_flag": "是", "follow_origin_link": "OtherStore/MSKU-2"},
+            {"country_category": "欧洲站", "fllow_flag": "是", "follow_origin_link": "unknown"},
         ]
         conn = RecordingConnection([
             {
                 "country_category": "欧洲站",
                 "seller_name_new": "OldStore",
                 "seller_sku_adj": "MSKU-1",
-                "inventory_snapshot_days": 28,
-                "period_snapshot_days": 28,
-                "has_sellable_inventory": 0,
-                "has_in_transit_inventory": 0,
-            },
-            {
-                "country_category": "欧洲站",
-                "seller_name_new": "OtherStore",
-                "seller_sku_adj": "MSKU-2",
-                "inventory_snapshot_days": 29,
-                "period_snapshot_days": 30,
-                "has_sellable_inventory": 0,
-                "has_in_transit_inventory": 0,
             },
         ])
 
-        service._attach_followed_zero_inventory_30d(conn, rows, "2026-11-23")
+        service._attach_follow_origin_inactivity(conn, rows, "2026-11-24")
 
-        self.assertTrue(rows[0]["followed_zero_inventory_30d"])
-        self.assertFalse(rows[1]["followed_zero_inventory_30d"])
-        self.assertIn("date_sub", conn.queries[0])
-        self.assertIn("interval 29 day", conn.queries[0])
+        self.assertEqual([True, False, False, False, False], [row["follow_origin_inactive_30d"] for row in rows])
+        self.assertIn("count(distinct snapshot_date) = 30", conn.queries[0])
+        self.assertIn("count(distinct p.dt_date) = 30", conn.queries[0])
+        self.assertIn("afn_fulfillable_quantity = 0 and stock_up_num = 0", conn.queries[0])
+        self.assertIn("p.sales_qty = 0", conn.queries[0])
+        self.assertIn("OldStore", conn.params[0].values())
+        self.assertIn("MSKU-1", conn.params[0].values())
+        self.assertNotIn("FollowStore", conn.params[0].values())
 
     def test_export_items_formats_moq_status_in_chinese(self):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)
