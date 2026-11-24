@@ -45,18 +45,46 @@ def test_new_product_matches_exact_sales_identity_without_changing_quantity():
     assert "entity_type = 'sales_key'" in queries
     assert "label_period" not in queries
     assert "evidence_json" not in queries
-    assert "data_date <= %s" in queries
+    assert "max(data_date) as data_date" in queries
+    assert "data_date <= %s" not in queries
     assert cursor.execute.call_count == 2
 
 
-def test_absent_or_stale_snapshot_is_unknown_not_non_new():
-    for day in (None, date(2026, 11, 14)):
-        service, cursor = source_service(day)
-        rows = [{"replenish_qty": 10}]
-        service._attach_new_product_export_marks(rows, date(2026, 11, 17))
-        assert rows[0]["new_product_mark"] == "新品状态待核"
-        assert rows[0]["operation_status"] == "运营状态待核"
-        assert cursor.execute.call_count == 1
+def test_absent_snapshot_is_unknown_not_non_new():
+    service, cursor = source_service(None)
+    rows = [{"replenish_qty": 10}]
+    service._attach_new_product_export_marks(rows, date(2026, 11, 17))
+    assert rows[0]["new_product_mark"] == "新品状态待核"
+    assert rows[0]["operation_status"] == "运营状态待核"
+    assert cursor.execute.call_count == 1
+
+
+def test_latest_remote_snapshot_is_used_when_today_has_no_rows():
+    service, cursor = source_service(date(2026, 11, 23), [
+        {"country_category": "欧洲站", "store": "Demo", "msku": "OLD",
+         "status_id": 301, "status_name": "正常在售"},
+    ])
+    rows = [{"country_category": "欧洲站", "seller_name_new": "Demo",
+             "seller_sku_adj": "OLD", "replenish_qty": 10}]
+    service._attach_new_product_export_marks(rows, date(2026, 11, 24))
+    assert rows[0]["operation_status"] == "正常在售"
+    assert rows[0]["operation_status_date"] == "2026-11-23"
+    assert rows[0]["new_product_mark"] == ""
+    assert cursor.execute.call_count == 2
+
+
+def test_latest_remote_snapshot_can_be_newer_than_replenishment_snapshot():
+    service, cursor = source_service(date(2026, 11, 24), [
+        {"country_category": "欧洲站", "store": "Demo", "msku": "NEWEST",
+         "status_id": 302, "status_name": "测款扶持"},
+    ])
+    rows = [{"country_category": "欧洲站", "seller_name_new": "Demo",
+             "seller_sku_adj": "NEWEST", "replenish_qty": 10}]
+    service._attach_new_product_export_marks(rows, date(2026, 11, 23))
+    assert rows[0]["operation_status"] == "测款扶持"
+    assert rows[0]["operation_status_date"] == "2026-11-24"
+    assert rows[0]["new_product_mark"] == "新品·测款扶持"
+    assert cursor.execute.call_count == 2
 
 
 def test_source_failure_does_not_silently_export_as_non_new():

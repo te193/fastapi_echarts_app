@@ -621,10 +621,9 @@ class ReplenishmentDataService:
         def load():
             with self.connect_source(connect_timeout=5, read_timeout=10) as source, source.cursor() as cursor:
                 cursor.execute("""select max(data_date) as data_date
-                    from dws_datasync.dws_product_operation_status_daily
-                    where data_date <= %s""", (selected_date,))
+                    from dws_datasync.dws_product_operation_status_daily""")
                 source_date = (cursor.fetchone() or {}).get("data_date")
-                if source_date is None or (selected_date - source_date).days > 1:
+                if source_date is None:
                     return source_date, None, None
                 cursor.execute("""select country_category, store, msku, status_id, status_name
                     from dws_datasync.dws_product_operation_status_daily
@@ -650,7 +649,7 @@ class ReplenishmentDataService:
         try:
             source_date, status_by_key, new_product_keys = self._cached(("export_new_product_status", selected_date), load)
             if status_by_key is None:
-                note = "运营状态快照缺失或超过一天未更新，需核对新品状态"
+                note = "运营状态快照缺失，需核对新品状态"
         except (pymysql.MySQLError, OSError):
             note = "运营状态读取失败，需核对新品状态"
         for row in rows:
