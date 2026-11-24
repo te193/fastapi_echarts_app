@@ -326,7 +326,7 @@ class ExportHeaderTests(unittest.TestCase):
             row[field] = "否" if field == "followed_flag" else (False if field == "followed_zero_inventory_30d" else 1)
             self.assertFalse(main.is_followed_original_without_recent_activity(row))
 
-    def test_replenishment_xlsx_marks_follow_skus_and_preserves_warning_fills(self):
+    def test_replenishment_xlsx_fills_follow_rows_and_preserves_warning_fills(self):
         payload = {
             "columns": [
                 {"name": "seller_name_new", "label": "Store"},
@@ -404,16 +404,15 @@ class ExportHeaderTests(unittest.TestCase):
             self.assertTrue(
                 all(cell.border.bottom.color.rgb.endswith("4472C4") for cell in worksheet[row_index])
             )
-        for address in ("B2", "C2", "F2"):
-            self.assertTrue(worksheet[address].fill.fgColor.rgb.endswith("9DC3E6"), address)
-        for address in ("A2", "D2", "E2"):
-            self.assertIsNone(worksheet[address].fill.fill_type)
+        for cell in worksheet[2]:
+            self.assertEqual("solid", cell.fill.patternType, cell.coordinate)
+            self.assertEqual("FF9DC3E6", cell.fill.fgColor.rgb, cell.coordinate)
         self.assertTrue(worksheet["A2"].border.left.color.rgb.endswith("4472C4"))
         self.assertTrue(worksheet["F2"].border.right.color.rgb.endswith("4472C4"))
         self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[3]))
         self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
 
-    def test_replenishment_xlsx_marks_inactive_followed_original_with_teal_outline(self):
+    def test_replenishment_xlsx_fills_inactive_followed_original_rows_with_teal(self):
         payload = {
             "columns": [
                 {"name": "seller_sku_adj", "label": "MSKU"},
@@ -442,9 +441,10 @@ class ExportHeaderTests(unittest.TestCase):
         }
         workbook = load_workbook(BytesIO(main.build_replenishment_xlsx(payload)))
         worksheet = workbook.active
-        self.assertTrue(worksheet["A2"].fill.fgColor.rgb.endswith("A2D5D0"))
-        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[2][1:-1]))
-        self.assertTrue(worksheet["G2"].fill.fgColor.rgb.endswith("A2D5D0"))
+        for cell in worksheet[2]:
+            self.assertEqual("solid", cell.fill.patternType, cell.coordinate)
+            self.assertEqual("FFA2D5D0", cell.fill.fgColor.rgb, cell.coordinate)
+        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[3]))
         self.assertTrue(all(cell.border.top.color.rgb.endswith("008C95") for cell in worksheet[2]))
         self.assertTrue(all(cell.border.bottom.color.rgb.endswith("008C95") for cell in worksheet[2]))
         self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))

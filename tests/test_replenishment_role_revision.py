@@ -184,7 +184,8 @@ def test_export_legend_and_annotations_explain_overlapping_warnings_without_chan
     note = sheet.cell(2,5).value
     for marker in ["销量异常", "禁补店铺仍有补货量", "跟卖补货", "总维度低毛利", "日均销量＞1件/天且毛利率＞5%"]:
         assert marker in note
-    assert all(cell.fill.fgColor.rgb.endswith("F4B183") for cell in sheet[2])
+    assert all(cell.fill.fgColor.rgb.endswith("F4B183") for cell in sheet[2][:-1])
+    assert sheet.cell(2, 5).fill.fgColor.rgb.endswith("9DC3E6")
     assert sheet.cell(2,5).border.right.style == "thick"
     assert sheet.freeze_panes == "C2"
     assert sheet.auto_filter.ref == "A1:E2"
