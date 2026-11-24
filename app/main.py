@@ -88,15 +88,15 @@ REPLENISHMENT_COMBINED_WARNING_FILL = PatternFill(
     fill_type="solid",
     fgColor="F4B183",
 )
-REPLENISHMENT_FOLLOW_FILL = PatternFill(
-    fill_type="solid",
-    fgColor="DDEBF7",
-)
 REPLENISHMENT_NEW_PRODUCT_FILL = PatternFill(fill_type="solid", fgColor="EDE4F7")
 REPLENISHMENT_NEW_PRODUCT_FONT = Font(name="微软雅黑", size=11, bold=True, color="7030A0")
 REPLENISHMENT_FOLLOW_BORDER_SIDE = Side(
     style="thick",
     color="4472C4",
+)
+REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE = Side(
+    style="thick",
+    color="008C95",
 )
 REPLENISHMENT_EXPORT_HIDDEN_COLUMNS = {
     "onsale_sites",
@@ -392,6 +392,30 @@ def is_follow_replenishment_with_qty(row: dict) -> bool:
         return False
 
 
+def is_followed_original_without_recent_activity(row: dict) -> bool:
+    followed_value = row.get("followed_flag")
+    if followed_value is None or isinstance(followed_value, bool):
+        is_followed = followed_value is True
+    elif isinstance(followed_value, str):
+        is_followed = followed_value.strip().casefold() in {"是", "yes", "true", "1", "1.0"}
+    else:
+        try:
+            is_followed = Decimal(str(followed_value)) == 1
+        except (ArithmeticError, TypeError, ValueError):
+            return False
+    if not is_followed:
+        return False
+    if row.get("followed_zero_inventory_30d") is not True:
+        return False
+    try:
+        sales_30d = row.get("final_sales_30d")
+        if sales_30d is None or (isinstance(sales_30d, str) and not sales_30d.strip()):
+            return False
+        return Decimal(str(sales_30d)) == 0
+    except (ArithmeticError, TypeError, ValueError):
+        return False
+
+
 def add_replenishment_export_legend(workbook: Workbook) -> None:
     sheet = workbook.create_sheet("颜色与标注说明")
     sheet.append(["补货导出 · 颜色与标注说明"])
@@ -403,12 +427,12 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
     sheet.row_dimensions[2].height = 30
     sheet.append(["样式示例", "标注名称", "出现位置", "含义与触发条件", "阅读与处理建议"])
     entries = [
-        ("浅紫底色／深紫文字", "新品·测款扶持", "补货计划及新品标记列", "运营状态日快照中302测款扶持；按国家类别、店铺和MSKU匹配，不限制补货量。", "新品单独复核；保留既有黄/红/橙及跟卖蓝色，标记列用紫字。状态日期见导出标注；待核不表示非新品。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
+        ("浅紫底色／深紫文字", "新品·测款扶持", "补货计划及新品标记列", "运营状态日快照中302测款扶持；按国家类别、店铺和MSKU匹配，不限制补货量。", "新品单独复核；保留既有黄/红/橙及跟卖边框标识，标记列用紫字。状态日期见导出标注；待核不表示非新品。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
         ("黄色底色", "销量异常，请复核", "补货计划整行", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
         ("红色底色", "禁补店铺仍有补货量", "补货计划整行", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
         ("橙色底色", "销量异常＋禁补店铺", "补货计划整行", "同时触发黄色与红色条件，整行使用橙色。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
-        ("浅蓝底色", "跟卖补货", "补货计划整行", "该行是跟卖链接且补货数量＞0，未触发上述黄/红/橙预警。", "识别实际跟卖补货对象；同时有其他预警时保留预警底色。", REPLENISHMENT_FOLLOW_FILL, None),
         ("深蓝粗边框", "跟卖补货", "补货计划整行外框", "该行是跟卖链接且补货数量＞0，始终叠加深蓝框。", "蓝框表示跟卖属性，可与黄/红/橙底色同时出现。", None, None),
+        ("深青绿色粗边框", "被跟卖原链接无近期动销", "补货计划整行外框", "是否被跟卖为是，且计算周期内30天销量、FBA可售库存和FBA在途均为0。", "表示老店近期没有销量、可售库存或在途证据，需结合原链接和跟卖方复核；此标识不修改补货数量。", None, None),
         ("绿色文字", "低毛利，有满足条件的国家", "低毛利核查两列", "总角色为问题或瘦狗，且总日均销量＞1件/天、总毛利率＜5%；当前类别存在国家日均销量＞1件/天且毛利率＞5%。", "查看国家列的具体日销和毛利率；绿色不表示产品整体健康或审核通过。", None, "375623"),
         ("红色文字", "低毛利，无满足条件的国家", "低毛利核查两列", "满足同一总维度核查前提，但当前类别没有国家同时满足日均销量＞1件/天且毛利率＞5%。", "结合具体国家利润复核；没有国家记录按未经营跳过，不提示缺失国家。", None, "9C0006"),
         ("换行文字", "导出标注", "补货计划最后一列", "逐项列出本行实际触发的销量异常、禁补店铺、跟卖及低毛利说明，可同时存在。", "先读文字原因，再看底色或边框；此列始终保留，不受业务列选择影响。", None, None),
@@ -434,9 +458,14 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
             sheet.cell(index, 1).fill = fill
         if color:
             sheet.cell(index, 1).font = Font(name="微软雅黑", size=11, bold=True, color=color)
-        if sample == "深蓝粗边框":
-            sheet.cell(index, 1).border = Border(left=REPLENISHMENT_FOLLOW_BORDER_SIDE, right=REPLENISHMENT_FOLLOW_BORDER_SIDE,
-                                               top=REPLENISHMENT_FOLLOW_BORDER_SIDE, bottom=REPLENISHMENT_FOLLOW_BORDER_SIDE)
+        if sample in {"深蓝粗边框", "深青绿色粗边框"}:
+            border_side = (
+                REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE
+                if sample == "深青绿色粗边框"
+                else REPLENISHMENT_FOLLOW_BORDER_SIDE
+            )
+            sheet.cell(index, 1).border = Border(left=border_side, right=border_side,
+                                               top=border_side, bottom=border_side)
     sheet.append(["国家核查范围：欧洲查德国、法国、意大利、西班牙、荷兰；英国查英国；北美查美国。同快照、同周期、同店铺＋MSKU，不跨国家类别。日销＝周期销量÷固定周期天数，毛利率＝毛利润合计÷销售额合计；日销恰好1或毛利率恰好5%不满足国家条件。"])
     sheet.merge_cells(start_row=sheet.max_row, start_column=1, end_row=sheet.max_row, end_column=5)
     sheet.row_dimensions[sheet.max_row].height = 58
@@ -468,6 +497,14 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             left=REPLENISHMENT_FOLLOW_BORDER_SIDE if column_index == 1 else Side(),
             right=REPLENISHMENT_FOLLOW_BORDER_SIDE if column_index == len(columns) else Side(),
             top=REPLENISHMENT_FOLLOW_BORDER_SIDE, bottom=REPLENISHMENT_FOLLOW_BORDER_SIDE,
+        ) for column_index in range(1, len(columns) + 1)
+    }
+    followed_inactive_borders = {
+        column_index: Border(
+            left=REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE if column_index == 1 else Side(),
+            right=REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE if column_index == len(columns) else Side(),
+            top=REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE,
+            bottom=REPLENISHMENT_FOLLOWED_INACTIVE_BORDER_SIDE,
         ) for column_index in range(1, len(columns) + 1)
     }
     normalized_disabled_stores = {
@@ -507,7 +544,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             row,
             normalized_disabled_stores,
         )
-        follow_replenishment_row = is_follow_replenishment_with_qty(row)
+        followed_inactive_row = is_followed_original_without_recent_activity(row)
+        follow_replenishment_row = is_follow_replenishment_with_qty(row) and not followed_inactive_row
         new_product_row = row.get("new_product_mark") == "新品·测款扶持"
         annotations = []
         if new_product_row:
@@ -520,6 +558,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             annotations.append("销量异常，请复核")
         if disabled_store_row:
             annotations.append("禁补店铺仍有补货量")
+        if followed_inactive_row:
+            annotations.append("被跟卖原链接无30天销量及FBA可售/在途（深青框）")
         if follow_replenishment_row:
             annotations.append("跟卖补货（深蓝框）")
         if row.get("low_margin_review_status") in {"qualified", "none"}:
@@ -540,8 +580,6 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             row_fill = REPLENISHMENT_DISABLED_STORE_FILL
         elif highlight_row:
             row_fill = REPLENISHMENT_SALES_CONCENTRATION_FILL
-        elif follow_replenishment_row:
-            row_fill = REPLENISHMENT_FOLLOW_FILL
         elif new_product_row:
             row_fill = REPLENISHMENT_NEW_PRODUCT_FILL
         for column_index, column in enumerate(columns, start=1):
@@ -580,7 +618,9 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
                 if value:
                     lines = sum(max(1, (len(part) + 27) // 28) for part in str(value).splitlines())
                     worksheet.row_dimensions[row_index].height = max(worksheet.row_dimensions[row_index].height, lines * 18 + 8)
-            if follow_replenishment_row:
+            if followed_inactive_row:
+                cell.border = followed_inactive_borders[column_index]
+            elif follow_replenishment_row:
                 cell.border = follow_borders[column_index]
 
     worksheet.row_dimensions[1].height = 44

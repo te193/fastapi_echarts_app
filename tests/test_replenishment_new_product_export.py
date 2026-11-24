@@ -125,7 +125,7 @@ def test_export_new_product_purple_preserves_warnings_follow_outline_and_amounts
     assert sheet["B2"].font.color.rgb.endswith("7030A0")
     assert sheet["A3"].fill.fgColor.rgb.endswith("FFF2CC")
     assert sheet["A4"].fill.fgColor.rgb.endswith("F4CCCC")
-    assert sheet["A5"].fill.fgColor.rgb.endswith("DDEBF7")
+    assert not sheet["A5"].fill.fgColor.rgb.endswith("DDEBF7")
     assert sheet["A5"].border.top.color.rgb.endswith("4472C4")
     assert sheet["A6"].fill.fill_type is None
     assert "新品·测款扶持" in sheet["D2"].value

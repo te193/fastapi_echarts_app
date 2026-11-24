@@ -312,6 +312,50 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
         self.assertEqual("是", rows[0]["fllow_flag"])
         self.assertEqual("是", rows[0]["followed_flag"])
 
+    def test_export_marks_followed_original_only_when_30_days_of_inventory_are_zero(self):
+        service = ReplenishmentDataService.__new__(ReplenishmentDataService)
+        rows = [
+            {
+                "country_category": "欧洲站",
+                "seller_name_new": "OldStore",
+                "seller_sku_adj": "MSKU-1",
+                "followed_flag": "是",
+                "final_sales_30d": 0,
+            },
+            {
+                "country_category": "欧洲站",
+                "seller_name_new": "OtherStore",
+                "seller_sku_adj": "MSKU-2",
+                "followed_flag": "是",
+                "final_sales_30d": 0,
+            },
+        ]
+        conn = RecordingConnection([
+            {
+                "country_category": "欧洲站",
+                "seller_name_new": "OldStore",
+                "seller_sku_adj": "MSKU-1",
+                "inventory_snapshot_days": 30,
+                "has_sellable_inventory": 0,
+                "has_in_transit_inventory": 0,
+            },
+            {
+                "country_category": "欧洲站",
+                "seller_name_new": "OtherStore",
+                "seller_sku_adj": "MSKU-2",
+                "inventory_snapshot_days": 29,
+                "has_sellable_inventory": 0,
+                "has_in_transit_inventory": 0,
+            },
+        ])
+
+        service._attach_followed_zero_inventory_30d(conn, rows, "2026-11-23")
+
+        self.assertTrue(rows[0]["followed_zero_inventory_30d"])
+        self.assertFalse(rows[1]["followed_zero_inventory_30d"])
+        self.assertIn("date_sub", conn.queries[0])
+        self.assertIn("interval 29 day", conn.queries[0])
+
     def test_export_items_formats_moq_status_in_chinese(self):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)
         conn = FakeConnection(

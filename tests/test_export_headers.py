@@ -314,7 +314,19 @@ class ExportHeaderTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertEqual(expected, main.is_follow_replenishment_with_qty(row))
 
-    def test_replenishment_xlsx_marks_follow_rows_with_blue_fill_or_outline(self):
+    def test_followed_original_inactive_marker_requires_all_three_zero_metrics(self):
+        base = {
+            "followed_flag": "是",
+            "final_sales_30d": 0,
+            "followed_zero_inventory_30d": True,
+        }
+        self.assertTrue(main.is_followed_original_without_recent_activity(base))
+        for field in ("followed_flag", "final_sales_30d", "followed_zero_inventory_30d"):
+            row = dict(base)
+            row[field] = "否" if field == "followed_flag" else (False if field == "followed_zero_inventory_30d" else 1)
+            self.assertFalse(main.is_followed_original_without_recent_activity(row))
+
+    def test_replenishment_xlsx_marks_follow_rows_with_blue_outline_without_fill(self):
         payload = {
             "columns": [
                 {"name": "seller_name_new", "label": "Store"},
@@ -375,7 +387,6 @@ class ExportHeaderTests(unittest.TestCase):
         worksheet = workbook.active
 
         expected_fills = {
-            2: "DDEBF7",
             4: "FFF2CC",
             5: "F4CCCC",
             6: "F4B183",
@@ -390,10 +401,46 @@ class ExportHeaderTests(unittest.TestCase):
             self.assertTrue(
                 all(cell.border.bottom.color.rgb.endswith("4472C4") for cell in worksheet[row_index])
             )
+        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[2]))
         self.assertTrue(worksheet["A2"].border.left.color.rgb.endswith("4472C4"))
         self.assertTrue(worksheet["E2"].border.right.color.rgb.endswith("4472C4"))
         self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[3]))
         self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
+
+    def test_replenishment_xlsx_marks_inactive_followed_original_with_teal_outline(self):
+        payload = {
+            "columns": [
+                {"name": "seller_sku_adj", "label": "MSKU"},
+                {"name": "followed_flag", "label": "Followed"},
+                {"name": "final_sales_30d", "label": "30d Sales"},
+                {"name": "afn_fulfillable_quantity", "label": "FBA Sellable"},
+                {"name": "stock_up_num", "label": "In Transit"},
+                {"name": "replenish_qty", "label": "Replenish Qty"},
+            ],
+            "rows": [
+                {
+                    "seller_sku_adj": "INACTIVE-1",
+                    "followed_flag": "是",
+                    "final_sales_30d": 0,
+                    "followed_zero_inventory_30d": True,
+                    "replenish_qty": 50,
+                },
+                {
+                    "seller_sku_adj": "ACTIVE-1",
+                    "followed_flag": "是",
+                    "final_sales_30d": 1,
+                    "followed_zero_inventory_30d": True,
+                    "replenish_qty": 50,
+                },
+            ],
+        }
+        workbook = load_workbook(BytesIO(main.build_replenishment_xlsx(payload)))
+        worksheet = workbook.active
+        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[2]))
+        self.assertTrue(all(cell.border.top.color.rgb.endswith("008C95") for cell in worksheet[2]))
+        self.assertTrue(all(cell.border.bottom.color.rgb.endswith("008C95") for cell in worksheet[2]))
+        self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
+        self.assertIn("被跟卖原链接无30天销量及FBA可售/在途", worksheet[2][6].value)
 
     def test_replenishment_xlsx_uses_red_and_orange_without_changing_yellow_rule(self):
         payload = {

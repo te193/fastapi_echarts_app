@@ -589,6 +589,7 @@ class ReplenishmentDataService:
                 selected_columns,
                 period_metrics=period_metrics,
             )
+            self._attach_followed_zero_inventory_30d(conn, rows, selected_date)
             self._attach_low_margin_reviews(conn, rows, safe_category_period_days)
             columns.extend(dict(column) for column in REVIEW_COLUMNS)
             self._attach_product_tags(rows, "max_sku")
@@ -612,6 +613,80 @@ class ReplenishmentDataService:
             columns.extend(dict(column) for column in CAPACITY_COLUMNS)
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
                     "clearance_rows": clearance_rows}
+
+    def _attach_followed_zero_inventory_30d(
+        self,
+        conn,
+        rows: list[dict[str, Any]],
+        selected_date: date,
+    ) -> None:
+        """Mark followed originals whose full 30-day inventory history is zero."""
+        candidates = [
+            row for row in rows
+            if row.get("followed_flag") == "是"
+            and row.get("final_sales_30d") is not None
+        ]
+        for row in rows:
+            row["followed_zero_inventory_30d"] = False
+        if not candidates:
+            return
+
+        params: dict[str, Any] = {"snapshot_date": selected_date}
+        predicates = []
+        for index, row in enumerate(candidates):
+            key_fields = ("country_category", "seller_name_new", "seller_sku_adj")
+            predicates.append(
+                "(" + " and ".join(
+                    f"{field} = %(followed_inventory_{field}_{index})s"
+                    for field in key_fields
+                ) + ")"
+            )
+            for field in key_fields:
+                params[f"followed_inventory_{field}_{index}"] = row.get(field)
+
+        with conn.cursor() as cursor:
+            cursor.execute(
+                f"""
+                select
+                    country_category,
+                    seller_name_new,
+                    seller_sku_adj,
+                    count(distinct snapshot_date) as inventory_snapshot_days,
+                    max(case when coalesce(afn_fulfillable_quantity, 0) <> 0 then 1 else 0 end)
+                        as has_sellable_inventory,
+                    max(case when coalesce(stock_up_num, 0) <> 0 then 1 else 0 end)
+                        as has_in_transit_inventory
+                from dashboard_inventory_daily_snapshot
+                where snapshot_date between date_sub(%(snapshot_date)s, interval 29 day)
+                    and %(snapshot_date)s
+                  and ({' or '.join(predicates)})
+                group by country_category, seller_name_new, seller_sku_adj
+                """,
+                params,
+            )
+            history = {
+                (
+                    item.get("country_category"),
+                    item.get("seller_name_new"),
+                    item.get("seller_sku_adj"),
+                ): item
+                for item in cursor.fetchall()
+            }
+
+        for row in candidates:
+            item = history.get(
+                (
+                    row.get("country_category"),
+                    row.get("seller_name_new"),
+                    row.get("seller_sku_adj"),
+                )
+            )
+            if not item or int(item.get("inventory_snapshot_days") or 0) < 30:
+                continue
+            row["followed_zero_inventory_30d"] = (
+                int(item.get("has_sellable_inventory") or 0) == 0
+                and int(item.get("has_in_transit_inventory") or 0) == 0
+            )
 
     def _attach_new_product_export_marks(self, rows: list[dict[str, Any]], selected_date: date) -> None:
         """Export-only, bounded status lookup; never change replenishment decisions."""
