@@ -1,5 +1,4 @@
 import sqlite3
-from pathlib import Path
 import pytest
 from unittest.mock import MagicMock
 from etl.replenishment_manual_holds import load_holds, manual_hold_condition
@@ -7,13 +6,16 @@ from etl import replenishment_update as update
 
 
 def test_hold_is_exact_store_sku_country_and_survives_empty_remote_list():
+    condition = manual_hold_condition('r', [
+        {'country_category': '北美站', 'store': 'test-store', 'msku': 'HOLD-1'},
+    ])
     with sqlite3.connect(':memory:') as c:
         c.execute('create table candidates(country_category text,seller_name_new text,seller_sku_adj text)')
         c.executemany('insert into candidates values(?,?,?)',[
-            ('北美站',' xinmu ','XA017a'),('欧洲站','xinmu','XA017a'),
-            ('北美站','other','XA017a'),('北美站','xinmu','XA018a')])
-        assert c.execute('select count(*) from candidates r where '+manual_hold_condition('r')).fetchone()[0]==1
-        assert c.execute('select count(*) from candidates r where not '+manual_hold_condition('r')).fetchone()[0]==3
+            ('北美站', ' test-store ', 'HOLD-1'), ('欧洲站', 'test-store', 'HOLD-1'),
+            ('北美站', 'other', 'HOLD-1'), ('北美站', 'test-store', 'HOLD-2')])
+        assert c.execute(f'select count(*) from candidates r where {condition}').fetchone()[0] == 1
+        assert c.execute(f'select count(*) from candidates r where not {condition}').fetchone()[0] == 3
 
 
 def test_hold_blocks_final_output_and_asin_target_even_without_clearance():
@@ -34,17 +36,17 @@ def test_invalid_or_disabled_config(tmp_path):
 
 
 def test_production_final_predicate_blocks_hold_with_empty_remote_clearance():
+    held_rows = [(hold['country_category'], hold['store'], hold['msku']) for hold in load_holds()]
+    allowed_rows = [('北美站', 'test-store', 'UNRESTRICTED-FIXTURE')]
     with sqlite3.connect(':memory:') as c:
         c.execute("attach database ':memory:' as etl_datasync_test")
         c.execute('create table etl_datasync_test.dashboard_replenishment_clearance_sync(msku text,store text)')
         c.execute('create table candidates(country_category text,seller_name_new text,seller_sku_adj text)')
-        c.executemany('insert into candidates values(?,?,?)',[
-            ('北美站','xinmu','XA017a'),('欧洲站','xinmu','XA017a'),('北美站','other','XA017a')])
+        c.executemany('insert into candidates values(?,?,?)', held_rows + allowed_rows)
         sql=next(s for s in update.split_sql_statements(update.REPLENISHMENT_RESULT_SQL)
                  if s.startswith('insert into etl_datasync_test.dashboard_pur_plan_replenish_data'))
         tail=sql.rsplit(') merged',1)[1].strip().rstrip(';')
-        assert c.execute('select * from candidates merged '+tail).fetchall()==[
-            ('欧洲站','xinmu','XA017a'),('北美站','other','XA017a')]
+        assert c.execute('select * from candidates merged ' + tail).fetchall() == allowed_rows
 
 
 def test_validation_also_checks_manual_holds():
