@@ -17,21 +17,21 @@
     "country_category": "欧洲站",
     "store": "CHOOJEE",
     "msku": "CJ015b",
-    "enabled": true,
+    "enabled": false,
     "reason": "2026-11-13：移出清货名单后继续暂不补货；涨价后观察7天，销量稳定并经用户确认后统一解除，不自动到期"
   },
   {
     "country_category": "英国站",
     "store": "CHOOJEE",
     "msku": "CJ015b",
-    "enabled": true,
+    "enabled": false,
     "reason": "2026-11-13：移出清货名单后继续暂不补货；涨价后观察7天，销量稳定并经用户确认后统一解除，不自动到期"
   },
   {
     "country_category": "英国站",
     "store": "gooyee",
     "msku": "GY197a",
-    "enabled": true,
+    "enabled": false,
     "reason": "2026-11-13：移出清货名单后继续暂不补货；涨价后观察7天，销量稳定并经用户确认后统一解除，不自动到期"
   },
   {
@@ -59,14 +59,14 @@
     "country_category": "欧洲站",
     "store": "YutongHe",
     "msku": "YHT014a",
-    "enabled": true,
+    "enabled": false,
     "reason": "2026-11-13：移出清货名单后继续暂不补货；涨价后观察7天，销量稳定并经用户确认后统一解除，不自动到期"
   },
   {
     "country_category": "欧洲站",
     "store": "Yuuhan",
     "msku": "YHA8050a",
-    "enabled": true,
+    "enabled": false,
     "reason": "2026-11-13：移出清货名单后继续暂不补货；涨价后观察7天，销量稳定并经用户确认后统一解除，不自动到期"
   },
   {
@@ -94,7 +94,7 @@
     "country_category": "欧洲站",
     "store": "Jijutian",
     "msku": "JJT-050a",
-    "enabled": true,
+    "enabled": false,
     "reason": "2026-11-13：移出清货名单后继续暂不补货；涨价后观察7天，销量稳定并经用户确认后统一解除，不自动到期"
   },
   {
