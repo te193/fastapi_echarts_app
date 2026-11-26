@@ -2522,6 +2522,11 @@ from (
         `0毛利润价格` as margin_price_0,
         `35毛利润含广告定价` as margin_price_35_adj
     from temporary_dwd.`在库节点_输出定价表`
+    where `数据日期` = (
+        select max(`数据日期`)
+        from temporary_dwd.`在库节点_输出定价表`
+        where `数据日期` <= %(snapshot_date)s
+    )
 ) limit_price_source
 where seller_sku is not null
   and seller_sku <> ''
@@ -3867,8 +3872,8 @@ def execute_source_load_step(
 
             if step.name == "product_performance_daily":
                 validate_product_performance_result(target_conn, schemas, params)
-            if step.name == "ad_budget_snapshot" and affected_rows == 0:
-                raise RuntimeError("ad_budget_snapshot source returned 0 rows; preserving the last successful snapshot")
+            if step.name in {"ad_budget_snapshot", "limit_price_snapshot"} and affected_rows == 0:
+                raise RuntimeError(f"{step.name} source returned 0 rows; preserving the last successful snapshot")
             if step.name in {"product_performance_daily", "product_performance_history_sync_batch"}:
                 item = getattr(source_conn, 'shared_product_item', None)
                 if params['product_full_load'] or not isinstance(item, dict) or 'partitions' not in item:

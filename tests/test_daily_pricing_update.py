@@ -15,14 +15,9 @@ def test_early_profile_loads_only_replenishment_inputs_and_preserves_all_other_s
 
 
 class PricingConnection:
-    def __init__(self, batches, *, snapshot=None, counts=None):
+    def __init__(self, batches):
         self.batches = iter(batches)
-        self.query = ""
         self.queries = []
-        self.snapshot = snapshot if snapshot is not None else snapshot_row()
-        self.counts = counts if counts is not None else {
-            'source_rows': 12, 'source_day_rows': 12, 'snapshot_rows': 12,
-        }
 
     def cursor(self):
         return self
@@ -34,112 +29,50 @@ class PricingConnection:
         return False
 
     def execute(self, sql, params):
-        self.query = sql
-        self.params = params
         self.queries.append((sql, params))
 
     def fetchall(self):
         return next(self.batches)
 
-    def fetchone(self):
-        if '每日快照_执行日志' in self.query:
-            return self.snapshot or None
-        return self.counts
-
-
-def snapshot_row(**changes):
-    row = {'status': 'success', 'end_time': datetime(2026, 10, 14, 7, 44),
-           'source_date': date(2026, 10, 14), 'source_rows': 12,
-           'written_rows': 12, 'verified_rows': 12}
-    return {**row, **changes}
-
 
 def ready_rows():
-    return [{"proc_name": name, "status": "success", "end_time": datetime(2026,10,14,8,55)} for name in (
-        "proc_在库节点_输出定价表", "proc_在库节点_输出定价表_每日快照", "proc_lx_sale_adjust_price_queue")]
+    return [{"proc_name": "proc_lx_sale_adjust_price_queue", "status": "success",
+             "end_time": datetime(2026, 10, 14, 8, 55)}]
 
 
-def test_pricing_gate_waits_for_today_success_instead_of_nonempty_yesterday_data():
+def test_pricing_gate_uses_latest_price_data_without_price_procedure_logs():
+    from etl.daily_pricing_update import wait_for_pricing_sources
+
+    connection = PricingConnection([ready_rows()])
+    wait_for_pricing_sources(connection, SchemaConfig('local', 'etl_datasync', 'dwd', 'pricing'),
+                             date(2026, 10, 14), now=lambda: datetime(2026, 10, 14, 9, 40),
+                             sleep=lambda _: pytest.fail('queue is ready'), emit=lambda _: None)
+    assert len(connection.queries) == 1
+    sql, params = connection.queries[0]
+    assert 'max(id)' in sql
+    assert params == ('proc_lx_sale_adjust_price_queue',)
+
+
+def test_pricing_gate_still_waits_for_today_queue_success():
     from etl.daily_pricing_update import wait_for_pricing_sources
     stale = ready_rows()
-    stale[0]['end_time'] = datetime(2026,10,13,8,55)
+    stale[0]['end_time'] = datetime(2026, 10, 13, 8, 55)
     connection = PricingConnection([stale, ready_rows()])
     waits = []
-    wait_for_pricing_sources(connection, SchemaConfig('local','etl_datasync','dwd','pricing'),
-                             date(2026,10,14), now=lambda: datetime(2026,10,14,8,30),
+    wait_for_pricing_sources(connection, SchemaConfig('local', 'etl_datasync', 'dwd', 'pricing'),
+                             date(2026, 10, 14), now=lambda: datetime(2026, 10, 14, 8, 30),
                              sleep=waits.append, emit=lambda _: None)
     assert waits == [60]
-    assert any("max(id)" in sql for sql, _ in connection.queries)
 
 
-def test_pricing_gate_stops_at_deadline_when_upstream_failed():
+def test_pricing_gate_stops_at_deadline_when_queue_failed():
     from etl.daily_pricing_update import wait_for_pricing_sources
     failed = ready_rows()
     failed[0]['status'] = 'failed'
-    with pytest.raises(RuntimeError, match="pricing sources not ready"):
-        wait_for_pricing_sources(PricingConnection([failed]), SchemaConfig('local','etl_datasync','dwd','pricing'),
-                                 date(2026,10,14), now=lambda: datetime(2026,10,14,9,30),
+    with pytest.raises(RuntimeError, match='proc_lx_sale_adjust_price_queue'):
+        wait_for_pricing_sources(PricingConnection([failed]), SchemaConfig('local', 'etl_datasync', 'dwd', 'pricing'),
+                                 date(2026, 10, 14), now=lambda: datetime(2026, 10, 14, 9, 30),
                                  sleep=lambda _: pytest.fail('should stop at deadline'), emit=lambda _: None)
-
-
-def test_snapshot_ready_before_eight_is_not_blocked_by_stale_legacy_snapshot_log():
-    from etl.daily_pricing_update import wait_for_pricing_sources
-    rows = ready_rows()
-    rows[1]['end_time'] = datetime(2026, 10, 13, 10)
-    conn = PricingConnection([rows])
-    wait_for_pricing_sources(conn, SchemaConfig('local', 'etl_datasync', 'dwd', 'pricing'),
-                             date(2026, 10, 14), now=lambda: datetime(2026, 10, 14, 9, 40),
-                             sleep=lambda _: pytest.fail('already ready'), emit=lambda _: None)
-    assert any('每日快照_执行日志' in sql for sql, _ in conn.queries)
-    legacy_params = next(params for sql, params in conn.queries if 'etl_execution_log' in sql)
-    assert 'proc_在库节点_输出定价表_每日快照' not in legacy_params
-    snapshot_sql = next(sql for sql, _ in conn.queries if '每日快照_执行日志' in sql)
-    assert '`pricing`.' in snapshot_sql
-    assert 'ORDER BY `日志ID` DESC LIMIT 1' in snapshot_sql
-
-
-@pytest.mark.parametrize('procedures', [
-    ('proc_在库节点_输出定价表_每日快照',), ('proc_lx_sale_adjust_price_queue',),
-])
-def test_pricing_gate_checks_only_requested_dependencies(procedures):
-    from etl.daily_pricing_update import wait_for_pricing_sources
-    conn = PricingConnection([ready_rows()])
-    wait_for_pricing_sources(conn, SchemaConfig('local', 'etl_datasync', 'dwd', 'pricing'),
-                             date(2026, 10, 14), procedures=procedures,
-                             sleep=lambda _: pytest.fail('already ready'), emit=lambda _: None)
-    snapshot_requested = 'proc_在库节点_输出定价表_每日快照' in procedures
-    assert any('每日快照_执行日志' in sql for sql, _ in conn.queries) == snapshot_requested
-    assert any('etl_execution_log' in sql for sql, _ in conn.queries) != snapshot_requested
-
-
-@pytest.mark.parametrize('snapshot', [
-    {}, snapshot_row(status='running'), snapshot_row(status='failed'),
-    snapshot_row(end_time=None), snapshot_row(end_time=datetime(2026, 10, 13, 7, 44)),
-    snapshot_row(source_date=date(2026, 10, 13)), snapshot_row(source_rows=0),
-    snapshot_row(written_rows=11), snapshot_row(verified_rows=11),
-])
-def test_old_success_log_cannot_override_missing_or_incomplete_snapshot(snapshot):
-    from etl.daily_pricing_update import wait_for_pricing_sources
-    with pytest.raises(RuntimeError, match='pricing sources not ready'):
-        wait_for_pricing_sources(PricingConnection([ready_rows()], snapshot=snapshot),
-                                 SchemaConfig('local', 'etl_datasync', 'dwd', 'pricing'),
-                                 date(2026, 10, 14), now=lambda: datetime(2026, 10, 14, 9, 30),
-                                 sleep=lambda _: pytest.fail('deadline'), emit=lambda _: None)
-
-
-@pytest.mark.parametrize('counts', [
-    {'source_rows': 12, 'source_day_rows': 0, 'snapshot_rows': 12},
-    {'source_rows': 13, 'source_day_rows': 12, 'snapshot_rows': 12},
-    {'source_rows': 12, 'source_day_rows': 12, 'snapshot_rows': 11},
-    {'source_rows': 13, 'source_day_rows': 13, 'snapshot_rows': 13},
-])
-def test_snapshot_success_requires_matching_physical_data(counts):
-    from etl.daily_pricing_update import wait_for_pricing_sources
-    with pytest.raises(RuntimeError, match='pricing sources not ready'):
-        wait_for_pricing_sources(PricingConnection([ready_rows()], counts=counts),
-                                 SchemaConfig('local', 'etl_datasync', 'dwd', 'pricing'),
-                                 date(2026, 10, 14), now=lambda: datetime(2026, 10, 14, 9, 30),
-                                 sleep=lambda _: pytest.fail('deadline'), emit=lambda _: None)
 
 
 def test_pricing_dry_run_does_not_connect_or_wait(monkeypatch):
@@ -149,7 +82,7 @@ def test_pricing_dry_run_does_not_connect_or_wait(monkeypatch):
     assert daily_pricing_update.main(['--dry-run', '--snapshot-date', '2026-10-14']) == 0
 
 
-def test_pricing_runs_independent_work_before_original_complete_source_barrier(monkeypatch):
+def test_pricing_runs_independent_work_before_queue_gate(monkeypatch):
     from etl import daily_pricing_update as pricing
     events = []
 
@@ -201,7 +134,7 @@ def test_incomplete_source_gate_prevents_limit_prices_and_dependents(monkeypatch
         def close(self):
             closed.append(True)
     def unavailable(*args, **kwargs):
-        raise RuntimeError('daily snapshot still running')
+        raise RuntimeError('adjustment queue still running')
     monkeypatch.setattr(pricing, 'connect_source', Connection)
     monkeypatch.setattr(pricing, 'wait_for_pricing_sources', unavailable)
     monkeypatch.setattr(pricing.subprocess, 'call', lambda command: commands.append(command) or 0)

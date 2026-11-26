@@ -255,6 +255,9 @@ class DashboardDailyUpdateSqlTests(unittest.TestCase):
 
     def test_limit_price_sql_uses_pricing_schedule_rows(self):
         self.assertIn("from temporary_dwd.`在库节点_输出定价表`", INSERT_LIMIT_PRICE_SQL)
+        self.assertIn("where `数据日期` = (", INSERT_LIMIT_PRICE_SQL)
+        self.assertIn("select max(`数据日期`)", INSERT_LIMIT_PRICE_SQL)
+        self.assertIn("where `数据日期` <= %(snapshot_date)s", INSERT_LIMIT_PRICE_SQL)
         self.assertIn("`35毛利润价格` as margin_price_35", INSERT_LIMIT_PRICE_SQL)
         self.assertIn("`35毛利润含广告定价` as margin_price_35_adj", INSERT_LIMIT_PRICE_SQL)
         self.assertIn(
@@ -394,6 +397,20 @@ class DashboardDailyUpdateSqlTests(unittest.TestCase):
 
         self.assertGreaterEqual(target_conn.rollback_count, 1)
         self.assertEqual([], target_conn.inserted_batches)
+
+    def test_limit_price_empty_source_rolls_back_instead_of_deleting_snapshot(self):
+        target = FakeTargetConnection()
+        with self.assertRaisesRegex(RuntimeError, "limit_price_snapshot.*0 rows"):
+            execute_source_load_step(
+                target, EmptySourceConnection(),
+                SchemaConfig("etl_datasync", "etl_datasync", "dwd_datasync", "temporary_dwd"),
+                STEPS["limit_price_snapshot"],
+                {"biz_date": date(2026, 6, 26), "snapshot_date": date(2026, 6, 27),
+                 "period_start": date(2026, 3, 29), "period_end": date(2026, 6, 28)},
+                batch_size=1000,
+            )
+        self.assertGreaterEqual(target.rollback_count, 1)
+        self.assertEqual([], target.inserted_batches)
 
 
 class FakeSourceCursor:
