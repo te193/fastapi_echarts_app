@@ -88,7 +88,7 @@ REPLENISHMENT_COMBINED_WARNING_FILL = PatternFill(
     fill_type="solid",
     fgColor="F4B183",
 )
-REPLENISHMENT_NEW_PRODUCT_FILL = PatternFill(fill_type="solid", fgColor="EDE4F7")
+REPLENISHMENT_NEW_PRODUCT_FILL = PatternFill(fill_type="solid", fgColor="FFEDE4F7")
 REPLENISHMENT_NEW_PRODUCT_FONT = Font(name="微软雅黑", size=11, bold=True, color="7030A0")
 REPLENISHMENT_FOLLOW_BORDER_SIDE = Side(
     style="thick",
@@ -413,12 +413,12 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
     sheet.row_dimensions[2].height = 30
     sheet.append(["样式示例", "标注名称", "出现位置", "含义与触发条件", "阅读与处理建议"])
     entries = [
-        ("浅紫底色／深紫文字", "新品·测款扶持", "补货计划及新品标记列", "运营状态日快照中302测款扶持；按国家类别、店铺和MSKU匹配，不限制补货量。", "新品单独复核；保留既有黄/红/橙及跟卖边框标识，标记列用紫字。状态日期见导出标注；待核不表示非新品。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
-        ("黄色底色", "销量异常，请复核", "补货计划整行", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
-        ("红色底色", "禁补店铺仍有补货量", "补货计划整行", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
-        ("橙色底色", "销量异常＋禁补店铺", "补货计划整行", "同时触发黄色与红色条件，整行使用橙色。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
-        ("深蓝粗边框／浅蓝底色", "跟卖补货", "跟卖链接整行", "有补货量且未触发浅青标识的跟卖链接，整行加深蓝框并填浅蓝底色。已有预警或新品底色时优先显示原色，导出标注列显示浅蓝。", "在导出标注列按浅蓝底色筛选普通跟卖补货。", REPLENISHMENT_FOLLOW_FILL, None),
-        ("深青绿色粗边框／浅青底色", "跟卖链接的原链接近30天无销量和库存", "跟卖链接整行", "对应原链接的30天销量、FBA可售和在途逐日均为0，且每天都有记录时，跟卖链接整行加深青框并填浅青底色。已有预警或新品底色时优先显示原色，导出标注列显示浅青。", "在导出标注列按浅青底色筛选。", REPLENISHMENT_FOLLOWED_INACTIVE_FILL, None),
+        ("浅紫底色／深紫文字", "新品·测款扶持", "补货计划整行", "运营状态日快照中302测款扶持。按国家类别、店铺和MSKU匹配，商品数据列使用浅紫底色。", "在新品标记列筛选浅紫。状态日期见导出标注。预警色优先显示在导出标注列，跟卖边框仍可识别。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
+        ("黄色底色", "销量异常，请复核", "补货计划整行。测款扶持行见导出标注。", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
+        ("红色底色", "禁补店铺仍有补货量", "补货计划整行。测款扶持行见导出标注。", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
+        ("橙色底色", "销量异常＋禁补店铺", "补货计划整行。测款扶持行见导出标注。", "同时触发黄色与红色条件，使用橙色提示。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
+        ("深蓝粗边框／浅蓝底色", "跟卖补货", "跟卖链接整行", "有补货量且未触发浅青标识的跟卖链接，整行加深蓝框并填浅蓝底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅蓝。测款扶持行同时有预警时，看蓝框和标注文字。", REPLENISHMENT_FOLLOW_FILL, None),
+        ("深青绿色粗边框／浅青底色", "跟卖链接的原链接近30天无销量和库存", "跟卖链接整行", "对应原链接的30天销量、FBA可售和在途逐日均为0，且每天都有记录时，跟卖链接整行加深青框并填浅青底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅青。测款扶持行同时有预警时，看青框和标注文字。", REPLENISHMENT_FOLLOWED_INACTIVE_FILL, None),
         ("绿色文字", "低毛利，有满足条件的国家", "低毛利核查两列", "总角色为问题或瘦狗，且总日均销量＞1件/天、总毛利率＜5%；当前类别存在国家日均销量＞1件/天且毛利率＞5%。", "查看国家列的具体日销和毛利率；绿色不表示产品整体健康或审核通过。", None, "375623"),
         ("红色文字", "低毛利，无满足条件的国家", "低毛利核查两列", "满足同一总维度核查前提，但当前类别没有国家同时满足日均销量＞1件/天且毛利率＞5%。", "结合具体国家利润复核；没有国家记录按未经营跳过，不提示缺失国家。", None, "9C0006"),
         ("换行文字", "导出标注", "补货计划最后一列", "逐项列出本行实际触发的销量异常、禁补店铺、跟卖及低毛利说明，可同时存在。", "先读文字原因，再看底色或边框；此列始终保留，不受业务列选择影响。", None, None),
@@ -441,7 +441,9 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
         sheet.append([sample, label, location, meaning, action])
         sheet.row_dimensions[index].height = 64
         if fill:
-            sheet.cell(index, 1).fill = fill
+            sample_cells = sheet[index] if fill is REPLENISHMENT_NEW_PRODUCT_FILL else (sheet.cell(index, 1),)
+            for cell in sample_cells:
+                cell.fill = fill
         if color:
             sheet.cell(index, 1).font = Font(name="微软雅黑", size=11, bold=True, color=color)
         if sample.startswith("深蓝粗边框") or sample.startswith("深青绿色粗边框"):
@@ -562,16 +564,15 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             review_texts = [str(row.get(name) or "") for name in ("low_margin_review_note", "qualifying_country_metrics")]
             wrapped_lines = max((sum(max(1, (len(part) + 27) // 28) for part in value.splitlines()) for value in review_texts if value), default=1)
             worksheet.row_dimensions[row_index].height = max(worksheet.row_dimensions[row_index].height, wrapped_lines * 16)
-        row_fill = follow_marker_fill
+        warning_fill = None
         if highlight_row and disabled_store_row:
-            row_fill = REPLENISHMENT_COMBINED_WARNING_FILL
+            warning_fill = REPLENISHMENT_COMBINED_WARNING_FILL
         elif disabled_store_row:
-            row_fill = REPLENISHMENT_DISABLED_STORE_FILL
+            warning_fill = REPLENISHMENT_DISABLED_STORE_FILL
         elif highlight_row:
-            row_fill = REPLENISHMENT_SALES_CONCENTRATION_FILL
-        elif new_product_row:
-            row_fill = REPLENISHMENT_NEW_PRODUCT_FILL
-        annotation_fill = follow_marker_fill or row_fill
+            warning_fill = REPLENISHMENT_SALES_CONCENTRATION_FILL
+        row_fill = REPLENISHMENT_NEW_PRODUCT_FILL if new_product_row else warning_fill or follow_marker_fill
+        annotation_fill = (warning_fill if new_product_row else None) or follow_marker_fill or row_fill
         for column_index, column in enumerate(columns, start=1):
             value = annotation_text if column["name"] == "export_annotations" else xlsx_cell_value(row.get(column["name"]), column["name"])
             if column["name"] == "low_margin_review_note" and isinstance(value, str):
