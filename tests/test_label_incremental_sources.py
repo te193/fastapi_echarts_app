@@ -1,7 +1,9 @@
 import inspect
 from datetime import date
+from unittest.mock import MagicMock
 
 import pytest
+from pymysql.err import OperationalError
 
 from etl import label_local_sources as sources
 
@@ -87,6 +89,54 @@ def test_missing_partition_rows_block_before_live_changes():
         api.validate_delta(expected, {}, ("2026-10-13",))
     api.validate_delta(expected, expected, ("2026-10-13",))
     api.validate_delta({}, {}, ("removed",))
+
+
+@pytest.mark.parametrize("raw_dates,expected", [
+    ([b"2026-10-15", b"2026-12-05"], True),
+    ([b"2026-12-05", b"2026-12-05 12:00:00"], False),
+    ([b"2026-12-05", b"2026/12/05"], False),
+    ([b"2026-12-05", b"2026-12-05 "], False),
+    ([b"2026-12-05", b"0000-00-00"], False),
+    ([b"2026-12-05", None], False),
+])
+def test_product_text_date_proof_requires_exact_iso_dates(raw_dates, expected):
+    api = incremental_api()
+    spec = next(s for s in sources.source_specs()
+                if s.local_name == "dashboard_label_source_performance")
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [{"raw_date": value} for value in raw_dates]
+    columns = [{"column_name": "start_date", "column_type": "varchar(100)"}]
+    assert api.product_text_dates_are_canonical(conn, spec, columns) is expected
+    assert "distinct cast(`start_date` as binary)" in cursor.execute.call_args.args[0]
+
+
+def test_product_text_date_proof_timeout_uses_existing_filter():
+    api = incremental_api()
+    spec = next(s for s in sources.source_specs()
+                if s.local_name == "dashboard_label_source_performance")
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.execute.side_effect = OperationalError(3024, "query interrupted by execution limit")
+    columns = [{"column_name": "start_date", "column_type": "varchar(100)"}]
+    assert api.product_text_dates_are_canonical(conn, spec, columns) is False
+
+
+def test_product_text_date_delta_uses_ranges_only_with_proof():
+    api = incremental_api()
+    spec = next(s for s in sources.source_specs()
+                if s.local_name == "dashboard_label_source_performance")
+    columns = [{"column_name": "start_date", "column_type": "varchar(100)"}]
+    keys = ("2026-11-30", "2026-12-05")
+    sql, params = api.delta_select_sql(
+        spec, ["start_date"], keys, raw_fba_date=None, columns=columns, canonical_text_dates=True,
+    )
+    assert "date(`start_date`)" not in sql
+    assert sql.count("`start_date` >= %s and `start_date` < %s") == 2
+    assert params == ("2026-11-30", "2026-12-01", "2026-12-05", "2026-12-06")
+    fallback, params = api.delta_select_sql(spec, ["start_date"], keys, raw_fba_date=None, columns=columns)
+    assert "date(`start_date`)" in fallback
+    assert params == keys
 
 
 def test_manifest_contract_rejects_corrupt_batches_and_changed_columns():

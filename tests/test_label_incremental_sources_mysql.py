@@ -771,6 +771,50 @@ def test_text_dates_keep_mysql_conversion_and_null_semantics(local_store, keys, 
         assert [r["id"] for r in q.fetchall()] == expected
 
 
+def test_product_delta_prunes_month_partitions_and_preserves_exact_rows(local_store, monkeypatch):
+    target, schema = local_store
+    spec = sources.SourceSpec(schema, "partitioned_performance", "dashboard_label_source_performance")
+    monkeypatch.setattr(sources, "source_specs", lambda: (spec,))
+    with target.cursor() as q:
+        q.execute(f"""create table `{schema}`.partitioned_performance (
+            id int not null, start_date varchar(100) not null, volume int,
+            primary key (id,start_date), key by_day(start_date)
+        ) partition by range columns (start_date) (
+            partition p_before values less than ('2026-11-01'),
+            partition p_nov values less than ('2026-12-01'),
+            partition p_dec values less than ('2027-01-01'),
+            partition p_future values less than (maxvalue)
+        )""")
+        q.execute(f"""insert into `{schema}`.partitioned_performance values
+            (1,'2026-10-31',1),(1,'2026-11-30',2),(1,'2026-12-01',3),(1,'2026-12-02',4)""")
+    target.commit()
+    names = ["id", "start_date", "volume"]
+    keys = ("2026-11-30", "2026-12-01")
+    with connect_target() as source:
+        columns, _ = sources.read_metadata(source, spec)
+        old_sql, old_params = incremental.delta_select_sql(
+            spec, names, keys, raw_fba_date=None, columns=columns,
+        )
+        expected = incremental.read_fingerprints(source, spec, names, old_sql, old_params)
+        real_delta_sql = incremental.delta_select_sql
+        used_sql = []
+
+        def record_delta_sql(*args, **kwargs):
+            result = real_delta_sql(*args, **kwargs)
+            used_sql.append(result)
+            return result
+
+        monkeypatch.setattr(incremental, "delta_select_sql", record_delta_sql)
+        _, transferred = incremental.stage_delta(
+            source, target, schema, spec, columns, keys, expected, None, lambda _: None,
+        )
+        assert transferred == 2
+        sql, params = used_sql[0]
+        with source.cursor() as q:
+            q.execute("explain " + sql, params)
+            assert set(q.fetchone()["partitions"].split(",")) == {"p_nov", "p_dec"}
+
+
 def test_repeated_source_disconnect_keeps_old_inputs_and_stops_after_three_attempts(inputs, monkeypatch):
     source, target, schema, specs = inputs
     first = refresh(inputs)

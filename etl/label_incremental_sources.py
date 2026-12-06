@@ -102,11 +102,44 @@ def changed_partitions(previous: dict, current: dict) -> tuple[str, ...]:
     )
 
 
-def partition_filter(spec, keys, columns=()):
-    """Use index ranges only where metadata proves the partition semantics.
+def product_text_dates_are_canonical(source, spec, columns) -> bool:
+    if spec.local_name != "dashboard_label_source_performance" or not any(
+        column["column_name"] == "start_date" and column["column_type"].lower().startswith("varchar(")
+        for column in columns
+    ):
+        return False
+    # Use the same source snapshot as the delta. Binary distinct keeps values
+    # that compare equal under the column collation from masking bad dates.
+    try:
+        with source.cursor() as cursor:
+            cursor.execute(
+                "select /*+ MAX_EXECUTION_TIME(30000) */ distinct "
+                "cast(`start_date` as binary) as raw_date "
+                f"from {quote(spec.schema)}.{quote(spec.table)}"
+            )
+            dates = cursor.fetchall()
+    except OperationalError as error:
+        if error.args[0] != 3024:
+            raise
+        return False
+    for row in dates:
+        raw_date = row["raw_date"]
+        if not isinstance(raw_date, bytes):
+            return False
+        try:
+            value = raw_date.decode("ascii")
+            if date.fromisoformat(value).isoformat() != value:
+                return False
+        except ValueError:
+            return False
+    return bool(dates)
 
-    Text dates may contain non-ISO values, and NULL/zero dates still need the
-    original MySQL expression. Keep fingerprint identities unchanged.
+
+def partition_filter(spec, keys, columns=(), *, canonical_text_dates=False):
+    """Use index ranges only where the date representation is proven safe.
+
+    NULL/zero dates and unverified strings still use the canonical partition
+    expression. Keep fingerprint identities unchanged.
     """
     column = DATE_COLUMNS.get(spec.local_name)
     if spec.local_name == "dashboard_label_source_orders":
@@ -116,17 +149,24 @@ def partition_filter(spec, keys, columns=()):
          for c in columns if c["column_name"] == column), ""
     )
     temporal = kind in {"date", "datetime", "timestamp"}
+    iso_text = (
+        canonical_text_dates
+        and spec.local_name == "dashboard_label_source_performance"
+        and kind == "varchar"
+    )
     integral = column == "id" and kind in {
         "tinyint", "smallint", "mediumint", "int", "bigint",
     }
     clauses, params, fallback = [], [], []
     for key in keys:
         try:
-            if temporal:
+            if temporal or iso_text:
                 start = date.fromisoformat(key)
                 end = start + timedelta(days=1)
                 if key != start.isoformat():
                     raise ValueError("noncanonical date")
+                if iso_text:
+                    start, end = start.isoformat(), end.isoformat()
             elif integral:
                 bucket = int(key)
                 if key != str(bucket):
@@ -147,11 +187,11 @@ def partition_filter(spec, keys, columns=()):
     return "(" + " or ".join(clauses) + ")" if clauses else "0=1", tuple(params)
 
 
-def delta_select_sql(spec, names, keys, *, raw_fba_date, columns=()):
+def delta_select_sql(spec, names, keys, *, raw_fba_date, columns=(), canonical_text_dates=False):
     sql, params = source_select_sql(spec, names, raw_fba_date=raw_fba_date)
     if not params:
         sql = sql.replace("%", "%%")
-    predicate, partition_params = partition_filter(spec, keys, columns)
+    predicate, partition_params = partition_filter(spec, keys, columns, canonical_text_dates=canonical_text_dates)
     return (
         f"select * from ({sql}) projected where {predicate}",
         (*params, *partition_params),
@@ -298,8 +338,10 @@ def stage_delta(source, target, schema, spec, columns, keys, remote, raw_date, p
     target.commit()
     count = 0
     if any(key in remote for key in keys):
+        canonical_text_dates = product_text_dates_are_canonical(source, spec, columns)
         sql, params = delta_select_sql(
-            spec, names, keys, raw_fba_date=raw_date, columns=columns
+            spec, names, keys, raw_fba_date=raw_date, columns=columns,
+            canonical_text_dates=canonical_text_dates,
         )
         insert = (
             f"insert into {stage} ({','.join(quote(n) for n in names)}) "
