@@ -332,7 +332,9 @@ def test_export_capacity_columns_and_legend_preserve_warning_fill_and_follow_fra
     workbook = load_workbook(BytesIO(main.build_replenishment_xlsx({"columns":columns,"rows":[row]})))
     sheet = workbook.active
     assert sheet.cell(2,2).value == 20 and sheet.max_row == 2
-    assert all(cell.fill.fgColor.rgb.endswith("FFF2CC") for cell in sheet[2])
+    assert all(cell.fill.fgColor.rgb.endswith("FFF2CC") for cell in sheet[2][:-1])
+    assert sheet.cell(1, sheet.max_column).value == "导出标注"
+    assert sheet.cell(2, sheet.max_column).fill.fgColor.rgb.endswith("9DC3E6")
     assert sheet.cell(2,sheet.max_column).border.right.style == "thick"
     assert "同期需求未超额" in sheet.cell(2,sheet.max_column).value
     legend = "\n".join(str(cell.value or "") for cells in workbook.worksheets[-1] for cell in cells)

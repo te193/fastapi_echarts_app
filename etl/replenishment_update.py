@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from etl.replenishment_roles import role_case
 from etl.replenishment_manual_holds import manual_hold_condition
+from etl.replenishment_trial_quantity import apply_fixed_trial_quantities, load_trial_advice
 from etl.replenishment_oversea_inventory import CREATE_SQL as CREATE_OVERSEA_SQL, sync_oversea_inventory
 
 from etl.dashboard_daily_update import (
@@ -463,6 +464,7 @@ create table if not exists etl_datasync_test.dashboard_pur_plan_replenish_data (
     sales_adj_factor decimal(10,6) null,
     final_profit_rate decimal(10,6) null,
     replenish_qty decimal(18,4) null,
+    trial_fixed_replenish_qty smallint unsigned null comment '测款固定补货量',
     replenish_box_qty decimal(18,4) null,
     replenish_cost decimal(18,4) null,
     supplier_moq decimal(18,4) null,
@@ -3511,6 +3513,7 @@ def ensure_replenishment_columns(cursor, schemas: SchemaConfig) -> None:
             ("followed_by_links", "text null", "followed_by_count"),
             ("follow_origin_link", "varchar(255) null", "followed_by_links"),
             ("replenish_block_reason", "varchar(64) null", "follow_origin_link"),
+            ("trial_fixed_replenish_qty", "smallint unsigned null comment '测款固定补货量'", "replenish_qty"),
             ("asin_merge_flag", "tinyint not null default 0", "replenish_block_reason"),
             ("asin_merge_target", "varchar(255) null", "asin_merge_flag"),
             ("asin_merge_reason", "varchar(64) null", "asin_merge_target"),
@@ -3640,7 +3643,8 @@ def validate_replenishment_result(
     return row_count
 
 
-def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, params: dict[str, object]) -> None:
+def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, params: dict[str, object],
+                     *, trial_advice=()) -> None:
     if step.name == "check_daily_snapshots":
         check_daily_snapshots(conn, schemas, params)
         return
@@ -3666,6 +3670,9 @@ def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, param
             if advance_context is not None:
                 advance_rows = apply_campaign(conn, schemas, params['snapshot_date'], prepared=advance_context)
                 print(f"[success] advance_replenishment: affected_rows={advance_rows}")
+            if step.name == "replenishment_result" and trial_advice:
+                trial_rows = apply_fixed_trial_quantities(conn, schemas, params["snapshot_date"], trial_advice)
+                print(f"[success] trial_fixed_replenishment: affected_rows={trial_rows}")
             conn.commit()
         if step.name == "replenishment_result":
             try:
@@ -3839,7 +3846,8 @@ def main() -> None:
         return
 
     conn = connect_target()
-    needs_source = any(isinstance(STEPS[name], SourceLoadStep) or name == "oversea_inventory_sync" for name in step_names)
+    needs_source = any(isinstance(STEPS[name], SourceLoadStep) or name in
+                       {"oversea_inventory_sync", "replenishment_result"} for name in step_names)
     source_conn = connect_source() if needs_source else None
     try:
         if not args.skip_ddl:
@@ -3856,6 +3864,9 @@ def main() -> None:
                     execute_history_daily_sync_step(conn, source_conn, schemas, step, params, args.batch_size)
                 else:
                     execute_source_load_step(conn, source_conn, schemas, step, params, args.batch_size)
+            elif step_name == "replenishment_result":
+                trial_advice = load_trial_advice(source_conn, params["biz_date"])
+                execute_sql_step(conn, schemas, step, params, trial_advice=trial_advice)
             else:
                 execute_sql_step(conn, schemas, step, params)
     finally:

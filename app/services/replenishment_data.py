@@ -10,6 +10,7 @@ from typing import Any
 import pymysql
 from .replenishment_capacity import CAPACITY_COLUMNS, ReplenishmentCapacityService
 from .query_cache import QueryCache
+from .replenishment_trial_export import attach_trial_export_actions
 
 from etl.replenishment_update import SELECT_CLEARANCE_SYNC_SQL, apply_database_ini_env
 from etl.replenishment_roles import (
@@ -578,6 +579,7 @@ class ReplenishmentDataService:
                     [col["name"] for col in columns]
                     + list(REPLENISHMENT_EXPORT_HIDDEN_HIGHLIGHT_COLUMNS)
                     + ["role_daily_sales", "role_margin_rate", "cur_date", "country_category", "seller_name_new", "seller_sku_adj", "abcd_category"]
+                    + ["executable_replenish_qty"]
                 )
             )
             rows = self._export_items(
@@ -608,8 +610,13 @@ class ReplenishmentDataService:
             )
             columns.insert(tag_index, {"name": "product_tags", "label": "产品标签"})
             self._attach_new_product_export_marks(rows, selected_date)
+            attach_trial_export_actions(rows, selected_date, self.connect_source)
             columns.insert(tag_index + 1, {"name": "new_product_mark", "label": "新品标记"})
             columns.insert(tag_index + 2, {"name": "operation_status", "label": "运营状态"})
+            columns.insert(tag_index + 3, {"name": "trial_stage", "label": "新品阶段"})
+            columns.insert(tag_index + 4, {"name": "trial_purchase_advice", "label": "上游建议采购量"})
+            columns.insert(tag_index + 5, {"name": "trial_replenishment_action", "label": "新品补货处理"})
+            columns = [column for column in columns if column["name"] != "trial_fixed_replenish_qty"]
             columns.extend(dict(column) for column in CAPACITY_COLUMNS)
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
                     "clearance_rows": clearance_rows}
@@ -733,7 +740,8 @@ class ReplenishmentDataService:
                 row["new_product_mark"] = "新品状态待核"
                 row["operation_status"] = "运营状态待核"
             else:
-                row["new_product_mark"] = "新品·测款扶持" if key in new_product_keys else ""
+                mark = "新品·测款扶持" if status_by_key.get(key) == "测款扶持" else "新品期"
+                row["new_product_mark"] = mark if key in new_product_keys else ""
                 row["operation_status"] = status_by_key.get(key) or "运营状态待核"
 
     @staticmethod

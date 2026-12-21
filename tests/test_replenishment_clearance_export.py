@@ -167,6 +167,10 @@ def test_old_snapshot_export_zeroes_blocked_quantities_before_capacity_and_workb
     service._attach_low_margin_reviews = lambda *a: None
     service._attach_product_tags = lambda *a: None
     service._attach_new_product_export_marks = lambda *a: None
+    source_cursor = MagicMock()
+    source_cursor.__enter__.return_value.fetchall.return_value = []
+    service.connect_source = MagicMock()
+    service.connect_source.return_value.__enter__.return_value.cursor.return_value = source_cursor
     outside = {**blocked, 'seller_name_new': 'Outside', 'seller_sku_adj': 'OUT'}
     service._capacity_demand_items = lambda *a: [dict(row) for row in [*rows, outside]]
     all_clearance = [

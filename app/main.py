@@ -70,6 +70,7 @@ REPLENISHMENT_EXPORT_HEADER_COMMENTS = {
     ),
     "local_quantity": "本地库存 = 本地可用+采购在途+采购计划+本地质检",
     "export_annotations": "逐项列出本行实际触发的提醒；颜色、边框及触发条件详见最后的“颜色与标注说明”Sheet。标注不修改补货数量。",
+    "trial_replenishment_action": "上游建议与可执行补货量一致且大于0时直接补货。无采购建议或可执行量为0时暂缓补货。资料缺失或数量冲突时人工审核。",
     "final_sales_3d": (
         "黄色提醒包括：1. 当前3天销量集中；2. 最新完整销售日疑似单日爆单；"
         "3. 近30天内已确认爆单后恢复正常，但异常销量仍影响当前补货日销。"
@@ -89,6 +90,11 @@ REPLENISHMENT_COMBINED_WARNING_FILL = PatternFill(
     fgColor="F4B183",
 )
 REPLENISHMENT_NEW_PRODUCT_FILL = PatternFill(fill_type="solid", fgColor="FFEDE4F7")
+REPLENISHMENT_TRIAL_ACTION_FILLS = {
+    "直接补货": PatternFill(fill_type="solid", fgColor="FFC6EFCE"),
+    "人工审核": PatternFill(fill_type="solid", fgColor="FFFFEB9C"),
+    "暂缓补货": PatternFill(fill_type="solid", fgColor="FFE7E6E6"),
+}
 REPLENISHMENT_NEW_PRODUCT_FONT = Font(name="微软雅黑", size=11, bold=True, color="7030A0")
 REPLENISHMENT_FOLLOW_BORDER_SIDE = Side(
     style="thick",
@@ -402,7 +408,7 @@ def is_follow_replenishment_with_qty(row: dict) -> bool:
         return False
 
 
-def add_replenishment_export_legend(workbook: Workbook) -> None:
+def add_replenishment_export_legend(workbook: Workbook, *, include_trial: bool = False) -> None:
     sheet = workbook.create_sheet("颜色与标注说明")
     sheet.append(["补货导出 · 颜色与标注说明"])
     sheet.merge_cells("A1:E1")
@@ -413,12 +419,17 @@ def add_replenishment_export_legend(workbook: Workbook) -> None:
     sheet.row_dimensions[2].height = 30
     sheet.append(["样式示例", "标注名称", "出现位置", "含义与触发条件", "阅读与处理建议"])
     entries = [
-        ("浅紫底色／深紫文字", "新品·测款扶持", "补货计划整行", "运营状态日快照中302测款扶持。按国家类别、店铺和MSKU匹配，商品数据列使用浅紫底色。", "在新品标记列筛选浅紫。状态日期见导出标注。预警色优先显示在导出标注列，跟卖边框仍可识别。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
-        ("黄色底色", "销量异常，请复核", "补货计划整行。测款扶持行见导出标注。", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
-        ("红色底色", "禁补店铺仍有补货量", "补货计划整行。测款扶持行见导出标注。", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
-        ("橙色底色", "销量异常＋禁补店铺", "补货计划整行。测款扶持行见导出标注。", "同时触发黄色与红色条件，使用橙色提示。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
-        ("深蓝粗边框／浅蓝底色", "跟卖补货", "跟卖链接整行", "有补货量且未触发浅青标识的跟卖链接，整行加深蓝框并填浅蓝底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅蓝。测款扶持行同时有预警时，看蓝框和标注文字。", REPLENISHMENT_FOLLOW_FILL, None),
-        ("深青绿色粗边框／浅青底色", "跟卖链接的原链接近30天无销量和库存", "跟卖链接整行", "对应原链接的30天销量、FBA可售和在途逐日均为0，且每天都有记录时，跟卖链接整行加深青框并填浅青底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅青。测款扶持行同时有预警时，看青框和标注文字。", REPLENISHMENT_FOLLOWED_INACTIVE_FILL, None),
+        ("浅紫底色／深紫文字", "新品期", "补货计划整行", "运营状态日快照中302新品期。按国家类别、店铺和MSKU匹配，商品数据列使用浅紫底色。", "在新品标记列筛选浅紫。状态日期见导出标注。预警色优先显示在导出标注列，跟卖边框仍可识别。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
+        *([
+            ("浅绿底色", "直接补货", "新品补货处理", "上游建议与可执行补货量一致且大于0。", "建议日期与原因见导出标注。", REPLENISHMENT_TRIAL_ACTION_FILLS["直接补货"], None),
+            ("浅黄底色", "人工审核", "新品补货处理", "阶段或建议待核、快照数量冲突，或命中禁补店铺提示。", "复核后再处理。", REPLENISHMENT_TRIAL_ACTION_FILLS["人工审核"], None),
+            ("灰色底色", "暂缓补货", "新品补货处理", "无采购建议或没有可执行补货量。", "建议日期与原因见导出标注。", REPLENISHMENT_TRIAL_ACTION_FILLS["暂缓补货"], None),
+        ] if include_trial else []),
+        ("黄色底色", "销量异常，请复核", "补货计划整行。新品期行见导出标注。", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
+        ("红色底色", "禁补店铺仍有补货量", "补货计划整行。新品期行见导出标注。", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
+        ("橙色底色", "销量异常＋禁补店铺", "补货计划整行。新品期行见导出标注。", "同时触发黄色与红色条件，使用橙色提示。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
+        ("深蓝粗边框／浅蓝底色", "跟卖补货", "跟卖链接整行", "有补货量且未触发浅青标识的跟卖链接，整行加深蓝框并填浅蓝底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅蓝。新品期行同时有预警时，看蓝框和标注文字。", REPLENISHMENT_FOLLOW_FILL, None),
+        ("深青绿色粗边框／浅青底色", "跟卖链接的原链接近30天无销量和库存", "跟卖链接整行", "对应原链接的30天销量、FBA可售和在途逐日均为0，且每天都有记录时，跟卖链接整行加深青框并填浅青底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅青。新品期行同时有预警时，看青框和标注文字。", REPLENISHMENT_FOLLOWED_INACTIVE_FILL, None),
         ("绿色文字", "低毛利，有满足条件的国家", "低毛利核查两列", "总角色为问题或瘦狗，且总日均销量＞1件/天、总毛利率＜5%；当前类别存在国家日均销量＞1件/天且毛利率＞5%。", "查看国家列的具体日销和毛利率；绿色不表示产品整体健康或审核通过。", None, "375623"),
         ("红色文字", "低毛利，无满足条件的国家", "低毛利核查两列", "满足同一总维度核查前提，但当前类别没有国家同时满足日均销量＞1件/天且毛利率＞5%。", "结合具体国家利润复核；没有国家记录按未经营跳过，不提示缺失国家。", None, "9C0006"),
         ("换行文字", "导出标注", "补货计划最后一列", "逐项列出本行实际触发的销量异常、禁补店铺、跟卖及低毛利说明，可同时存在。", "先读文字原因，再看底色或边框；此列始终保留，不受业务列选择影响。", None, None),
@@ -511,7 +522,7 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             width = 24
         elif column["name"] in {"low_margin_review_note", "qualifying_country_metrics", "export_annotations"}:
             width = 55 if column["name"] != "export_annotations" else 42
-        elif column["name"] == "new_product_mark":
+        elif column["name"] in {"new_product_mark", "trial_replenishment_action"}:
             width = 24
         elif column["name"] in {"capacity_note", "capacity_quota_summary", "capacity_product_note", "capacity_match_basis"}:
             width = 70
@@ -534,12 +545,20 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
         )
         follow_origin_inactive_row = is_follow_link(row) and row.get("follow_origin_inactive_30d") is True
         follow_replenishment_row = is_follow_replenishment_with_qty(row) and not follow_origin_inactive_row
-        new_product_row = row.get("new_product_mark") == "新品·测款扶持"
+        new_product_row = row.get("new_product_mark") in ("新品期", "新品·测款扶持")
         annotations = []
         if new_product_row:
-            annotations.append(f"新品·测款扶持（状态日期：{row.get('operation_status_date') or '待核'}）")
+            annotations.append(f"{row['new_product_mark']}（状态日期：{row.get('operation_status_date') or '待核'}）")
+        trial_mark = {100: "测款首补 100 件", 200: "测款二补 200 件"}.get(row.get("trial_fixed_replenish_qty"))
+        if trial_mark and row.get("trial_replenishment_action") in (None, "直接补货"):
+            annotations.append(trial_mark)
         elif row.get("new_product_mark") == "新品状态待核":
             annotations.append(row.get("new_product_note") or "新品状态待核")
+        trial_action = row.get("trial_replenishment_action")
+        if trial_action == "直接补货" and disabled_store_row:
+            trial_action = "人工审核"
+        if row.get("trial_advice_note"):
+            annotations.append(f"采购建议：{row['trial_advice_note']}")
         if row.get("replenish_block_reason") == "清货名单，禁止补货":
             annotations.append("清货名单，补货数量已置零")
         if highlight_row:
@@ -575,6 +594,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
         annotation_fill = (warning_fill if new_product_row else None) or follow_marker_fill or row_fill
         for column_index, column in enumerate(columns, start=1):
             value = annotation_text if column["name"] == "export_annotations" else xlsx_cell_value(row.get(column["name"]), column["name"])
+            if column["name"] == "trial_replenishment_action":
+                value = trial_action
             if column["name"] == "low_margin_review_note" and isinstance(value, str):
                 value = value.replace("；", "；\n").replace("站点日均销量", "站点\n日均销量").replace("同时满足：", "同时满足：\n")
             elif column["name"] == "capacity_note" and isinstance(value, str):
@@ -588,6 +609,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             if column["name"] in TWO_DECIMAL_EXPORT_COLUMNS and cell.value != "":
                 cell.number_format = "0.00"
             fill = annotation_fill if column["name"] == "export_annotations" else row_fill
+            if column["name"] == "trial_replenishment_action":
+                fill = REPLENISHMENT_TRIAL_ACTION_FILLS.get(trial_action, fill)
             if fill:
                 cell.fill = fill
             if column["name"] == "new_product_mark" and new_product_row:
@@ -619,7 +642,9 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
     worksheet.freeze_panes = "C2" if len(columns) > 2 else "A2"
     worksheet.auto_filter.ref = worksheet.dimensions
     add_replenishment_clearance_sheet(workbook, payload.get("clearance_rows", []))
-    add_replenishment_export_legend(workbook)
+    add_replenishment_export_legend(
+        workbook, include_trial=any(column["name"] == "trial_replenishment_action" for column in columns)
+    )
     output = io.BytesIO()
     workbook.save(output)
     return output.getvalue()

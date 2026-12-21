@@ -3,6 +3,7 @@ from io import BytesIO
 from unittest.mock import MagicMock
 
 from openpyxl import load_workbook
+import pytest
 
 from app import main
 from app.services.replenishment_data import ReplenishmentDataService
@@ -134,6 +135,41 @@ def test_export_new_product_fills_entire_data_row_and_preserves_overlap_markers(
     assert "2026-11-16" in sheet["D2"].value
     assert all(sheet.cell(i, 3).value == 20 for i in range(2, 7))
     legend = wb["颜色与标注说明"]
-    assert legend["B4"].value == "新品·测款扶持"
+    assert legend["B4"].value == "新品期"
     assert legend["C4"].value == "补货计划整行"
     assert all(cell.fill.fgColor.rgb == "FFEDE4F7" for cell in legend[4])
+
+
+@pytest.mark.parametrize(("stage", "advice", "qty", "expected"), [
+    (1, 100, 100, "直接补货"), (2, 200, 200, "直接补货"), (2, 200, 0, "暂缓补货"),
+    (1, None, 0, "暂缓补货"), (3, None, 0, "暂缓补货"), (1, None, 100, "人工审核"),
+    (2, 200, 100, "人工审核"), (None, None, 0, "人工审核"),
+])
+def test_trial_export_checks_dated_advice_and_executable_quantity(stage, advice, qty, expected):
+    from app.services.replenishment_trial_export import attach_trial_export_actions
+    service, cursor = source_service(date(2026, 12, 10), [
+        dict(country_category="欧洲站", store="SHOP", msku="NEW", stage_id=stage,
+             stage_name="首批试销" if stage == 1 else None, prerequisite_met=int(bool(advice)),
+             recommended_purchase_qty=advice, purchase_status="not_ordered", reason="上游说明")
+    ])
+    row = dict(country_category="欧洲站", seller_name_new="shop", seller_sku_adj="NEW",
+               executable_replenish_qty=qty, replenish_qty=100)
+    attach_trial_export_actions([row], date(2026, 12, 11), service.connect_source)
+    assert cursor.execute.call_args.args[1] == (date(2026, 12, 10),)
+    assert row["trial_replenishment_action"] == expected
+    assert row["trial_purchase_advice"] == advice
+    assert row["replenish_qty"] == 100
+
+
+def test_trial_action_colors_only_its_cell_and_keeps_advice_reason():
+    columns = [{"name": name, "label": name} for name in
+               ("new_product_mark", "trial_replenishment_action", "replenish_qty")]
+    rows = [
+        {"new_product_mark": "新品·测款扶持", "trial_replenishment_action": action,
+         "trial_advice_note": label, "replenish_qty": 100}
+        for action, label in [("直接补货", "已达标"), ("人工审核", "观察中"), ("暂缓补货", "未出单")]
+    ]
+    sheet = load_workbook(BytesIO(main.build_replenishment_xlsx({"columns": columns, "rows": rows}))).active
+    assert [sheet[f"B{i}"].fill.fgColor.rgb[-6:] for i in (2, 3, 4)] == ["C6EFCE", "FFEB9C", "E7E6E6"]
+    assert all(sheet[f"A{i}"].fill.fgColor.rgb == "FFEDE4F7" for i in (2, 3, 4))
+    assert "已达标" in sheet["D2"].value and "观察中" in sheet["D3"].value
