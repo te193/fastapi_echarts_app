@@ -13,7 +13,7 @@
   function init() {
     cacheElements();
     bindEvents();
-    app.apiGet("/api/meta").then(function (payload) {
+    app.apiGet("/api/meta", { structure_history: true }).then(function (payload) {
       meta = payload;
       hydrateDefaults();
       populateFilters();
@@ -37,6 +37,12 @@
   }
 
   function hydrateDefaults() {
+    if (state.end_date > meta.default_end_date) {
+      var period = app.getQuickPeriodForRange(state.start_date, state.end_date, state.end_date);
+      var range = app.resolveQuickPeriodRange(period || meta.history_days, meta.default_end_date);
+      state.start_date = range.start_date;
+      state.end_date = range.end_date;
+    }
     if (!state.start_date) state.start_date = meta.default_start_date;
     if (!state.end_date) state.end_date = meta.default_end_date;
     if (!state.page) state.page = 1;

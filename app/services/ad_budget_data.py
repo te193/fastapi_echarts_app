@@ -403,7 +403,7 @@ class AdBudgetService:
                 budget_date = (cursor.fetchone() or {}).get("budget_date")
             except Exception:
                 budget_date = None
-            cursor.execute("select max(dt_date) as performance_date from dashboard_product_performance_daily")
+            cursor.execute("select max(dt_date) as performance_date from dashboard_frozen_performance_20261214")
             performance_date = (cursor.fetchone() or {}).get("performance_date")
         return budget_date, performance_date
 
@@ -489,20 +489,13 @@ class AdBudgetService:
                                sum(case when dt_date >= %(seven_start)s then sales_qty else 0 end) as sales_qty_7d,
                                sum(case when dt_date >= %(month_start)s then sessions_total else 0 end) as sessions_total,
                                sum(case when dt_date >= %(month_start)s then sales_qty else 0 end) as sales_qty
-                        from dashboard_product_performance_daily
+                        from dashboard_frozen_performance_20261214
                         where dt_date between %(performance_start)s and %(performance_date)s
                         group by country_category, country, seller_name_new, seller_sku_adj
                     ), identities as (
                         select country_category, country, seller_name_new, seller_sku_adj from budget
                         union
                         select country_category, country, seller_name_new, seller_sku_adj from performance
-                    ), product_info as (
-                        select country_category, seller_name_new, seller_sku_adj,
-                               max(max_local_name) as product_name, max(max_asin) as asin,
-                               max(max_brand_name) as product_brand, max(new_old_product) as replenishment_product_type
-                        from dashboard_pur_plan_replenish_data
-                        where cur_date = (select max(cur_date) from dashboard_pur_plan_replenish_data)
-                        group by country_category, seller_name_new, seller_sku_adj
                     )
                     select i.country_category, i.country, i.seller_name_new, i.seller_sku_adj,
                            coalesce(pi.product_name, '') as product_name, coalesce(pi.asin, '') as asin,
@@ -518,7 +511,7 @@ class AdBudgetService:
                                       and b.seller_name_new=i.seller_name_new and b.seller_sku_adj=i.seller_sku_adj
                     left join performance p on p.country_category=i.country_category and p.country=i.country
                                            and p.seller_name_new=i.seller_name_new and p.seller_sku_adj=i.seller_sku_adj
-                    left join product_info pi on pi.country_category=i.country_category
+                    left join dashboard_frozen_products_20261214 pi on pi.country_category=i.country_category
                                              and pi.seller_name_new=i.seller_name_new and pi.seller_sku_adj=i.seller_sku_adj
                     """,
                     {
@@ -554,7 +547,7 @@ class AdBudgetService:
                     where biz_date = %(budget_date)s
                     union
                     select distinct country_category, country, seller_name_new, null as product_type
-                    from dashboard_product_performance_daily
+                    from dashboard_frozen_performance_20261214
                     where dt_date between %(performance_start)s and %(performance_date)s
                     """,
                     {
@@ -709,7 +702,7 @@ class AdBudgetService:
                                sum(ad_orders) as ad_orders, sum(ad_clicks) as ad_clicks,
                                sum(ad_impressions) as ad_impressions,
                                sum(sessions_total) as sessions_total, sum(sales_qty) as sales_qty
-                        from dashboard_product_performance_daily
+                        from dashboard_frozen_performance_20261214
                         where dt_date between %(start_date)s and %(end_date)s
                           and country_category=%(country_category)s and country=%(country)s
                           and seller_name_new=%(seller_name_new)s and seller_sku_adj=%(seller_sku_adj)s

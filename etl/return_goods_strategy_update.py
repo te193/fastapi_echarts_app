@@ -632,6 +632,9 @@ def run(cutoff=None,dry_run=False):
 
 
 def main():
+    from app.dashboard_update_policy import skip_frozen_page_update
+    if skip_frozen_page_update("return_goods_strategy"):
+        return 0
     parser=argparse.ArgumentParser(description='Generate return strategy suggestions without execution')
     parser.add_argument('--snapshot-date')
     parser.add_argument('--dry-run',action='store_true')

@@ -18,9 +18,7 @@ EXPECTED_MODULES = [
     "etl.replenishment_tracking_summary_update",
     "etl.product_performance_history_sync",
     "etl.sales_role_snapshot_update",
-    "etl.return_goods_update",
     "etl.daily_pricing_update",
-    "etl.return_goods_strategy_update",
 ]
 
 
@@ -100,11 +98,8 @@ def test_success_runs_every_step_with_current_python_and_sends_success(tmp_path)
                    'etl.replenishment_update', 'etl.product_performance_history_sync',
                    'etl.daily_pricing_update'):
         assert args_by_module[module][:2] == ('--biz-date', '2026-08-03')
-    for module in ('etl.sales_role_snapshot_update', 'etl.replenishment_tracking_summary_update',
-                   'etl.return_goods_update'):
+    for module in ('etl.sales_role_snapshot_update', 'etl.replenishment_tracking_summary_update'):
         assert args_by_module[module] == ()
-    assert next(command for command in commands if command[2] == "etl.return_goods_strategy_update")[3:] == (
-        "--snapshot-date", "2026-08-03")
     assert commands[1][5:7] == ("--steps", runner.EARLY_DASHBOARD_STEPS)
     assert [(item.status, item.stage) for item in notifications] == [
         ("success", "replenishment"), ("success", "all")
@@ -137,7 +132,7 @@ def test_required_step_failure_stops_chain_and_returns_original_exit_code(tmp_pa
     assert notifications[0].exit_code == 7
 
 
-def test_return_strategy_receives_only_supported_arguments(tmp_path):
+def test_daily_args_do_not_trigger_retired_jobs(tmp_path):
     commands = []
     runner.run_daily_update(
         project_root=tmp_path,
@@ -147,11 +142,11 @@ def test_return_strategy_receives_only_supported_arguments(tmp_path):
         step_executor=_fake_executor(commands=commands),
         emit=lambda message: None,
     )
-    command = next(c for c in commands if c[2] == "etl.return_goods_strategy_update")
-    assert command[3:] == ("--snapshot-date", "2026-10-15", "--dry-run")
+    assert "etl.return_goods_update" not in {c[2] for c in commands}
+    assert "etl.return_goods_strategy_update" not in {c[2] for c in commands}
 
 
-def test_new_consumers_do_not_treat_source_snapshot_day_as_business_day(tmp_path):
+def test_tracking_receives_only_supported_arguments(tmp_path):
     commands = []
     runner.run_daily_update(
         project_root=tmp_path,
@@ -161,24 +156,22 @@ def test_new_consumers_do_not_treat_source_snapshot_day_as_business_day(tmp_path
         step_executor=_fake_executor(commands=commands),
         emit=lambda message: None,
     )
-    for module in ("etl.return_goods_strategy_update",):
-        command = next(c for c in commands if c[2] == module)
-        assert command[3:] == ("--dry-run",)
+    assert next(c[3:] for c in commands if c[2] == "etl.replenishment_tracking_summary_update") == ("--dry-run",)
 
 
-def test_return_strategy_failure_stops_analysis_and_final_success(tmp_path):
+def test_pricing_failure_blocks_final_success(tmp_path):
     commands = []
     notifications = []
     result = runner.run_daily_update(
         project_root=tmp_path,
-        step_executor=_fake_executor({"etl.return_goods_strategy_update": 9}, commands),
+        step_executor=_fake_executor({"etl.daily_pricing_update": 9}, commands),
         notifier=notifications.append,
         emit=lambda message: None,
     )
     assert result.exit_code == 9
-    assert commands[-1][2] == "etl.return_goods_strategy_update"
+    assert commands[-1][2] == "etl.daily_pricing_update"
     assert [(n.status, n.stage) for n in notifications] == [
-        ("success", "replenishment"), ("failed", "return_strategy")
+        ("success", "replenishment"), ("failed", "pricing")
     ]
 
 
@@ -214,7 +207,7 @@ def test_replenishment_notice_is_sent_before_tracking_and_slow_analyses(tmp_path
     )
     assert observed == [
         ("replenishment", "etl.replenishment_update"),
-        ("all", "etl.return_goods_strategy_update"),
+        ("all", "etl.daily_pricing_update"),
     ]
 
 
@@ -288,10 +281,8 @@ def test_notification_command_contains_all_daily_log_paths(tmp_path):
         "--replenishment-stderr",
         "--tracking-stdout",
         "--tracking-stderr",
-        "--return-goods-stdout",
-        "--return-goods-stderr",
-        "--return-strategy-stdout",
-        "--return-strategy-stderr",
+        "--pricing-stdout",
+        "--pricing-stderr",
     ):
         assert option in command
     assert "etl_replenishment_tracking_summary_run_20260804_090000.err.log" in command_text

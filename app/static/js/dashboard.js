@@ -15,7 +15,7 @@
   function init() {
     cacheElements();
     bindEvents();
-    app.apiGet("/api/meta").then(function (payload) {
+    app.apiGet("/api/meta", { structure_history: useLinkCountLabel }).then(function (payload) {
       meta = payload;
       hydrateDefaults();
       populateFilters();
@@ -40,6 +40,12 @@
   }
 
   function hydrateDefaults() {
+    if (useLinkCountLabel && state.end_date > meta.default_end_date) {
+      var period = app.getQuickPeriodForRange(state.start_date, state.end_date, state.end_date);
+      var range = app.resolveQuickPeriodRange(period || meta.history_days, meta.default_end_date);
+      state.start_date = range.start_date;
+      state.end_date = range.end_date;
+    }
     if (!state.start_date) state.start_date = meta.default_start_date;
     if (!state.end_date) state.end_date = meta.default_end_date;
     if (!state.page) state.page = 1;
@@ -176,7 +182,7 @@
     var token = ++renderToken;
     setLoading(true);
     app.writeQueryState(state);
-    app.apiGet("/api/dashboard", state).then(function (payload) {
+    app.apiGet("/api/dashboard", Object.assign({}, state, { structure_history: useLinkCountLabel })).then(function (payload) {
       if (elements.summaryHint) elements.summaryHint.textContent = displaySummaryHint(payload.summary_hint);
       if (elements.goalOverviewCard) {
         renderGoalOverview(payload.goal_overview);

@@ -13,14 +13,14 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_daily_update_tas
 
 
 
-def test_return_strategy_runs_after_daily_inputs_and_before_success_notification():
+def test_retired_jobs_are_absent_and_pricing_precedes_final_notification():
     script = SCRIPT.read_text(encoding="utf-8")
-    assert script.index('-m etl.return_goods_update') < script.index('-m etl.return_goods_strategy_update')
-    assert script.index('-m etl.return_goods_strategy_update') < script.index('Send-DashboardDingTalkNotification -Status "success" -Stage "all"')
-    assert 'exit $ReturnStrategyExitCode' in script
+    assert '-m etl.return_goods_strategy_update' not in script
+    assert script.index('-m etl.daily_pricing_update') < script.index('Send-DashboardDingTalkNotification -Status "success" -Stage "all"')
+    assert 'exit $PricingExitCode' in script
 
 
-def test_daily_update_task_prioritizes_replenishment_and_keeps_nine_active_jobs():
+def test_daily_update_task_prioritizes_replenishment_and_keeps_seven_active_jobs():
     script = SCRIPT.read_text(encoding="utf-8")
 
     assert "-m etl.dashboard_source_preflight" in script
@@ -30,7 +30,7 @@ def test_daily_update_task_prioritizes_replenishment_and_keeps_nine_active_jobs(
     assert "-m etl.replenishment_update" in script
     assert "-m etl.replenishment_tracking_summary_update" in script
     assert "-m etl.replenishment_tracking_update" not in script
-    assert "-m etl.return_goods_update" in script
+    assert "-m etl.return_goods_update" not in script
     assert (
         script.index("-m etl.dashboard_source_preflight")
         < script.index("-m etl.dashboard_daily_update")
@@ -38,7 +38,6 @@ def test_daily_update_task_prioritizes_replenishment_and_keeps_nine_active_jobs(
         < script.index("-m etl.replenishment_tracking_summary_update")
         < script.index("-m etl.product_performance_history_sync")
         < script.index("-m etl.sales_role_snapshot_update")
-        < script.index("-m etl.return_goods_update")
         < script.index("-m etl.daily_pricing_update")
     )
     assert "Replenishment tracking ETL is temporarily skipped." not in script
@@ -55,8 +54,7 @@ def test_daily_update_task_writes_separate_tracking_summary_logs():
     assert "etl_sales_role_run_$RunStamp.err.log" in script
     assert "etl_replenishment_tracking_summary_run_$RunStamp.log" in script
     assert "etl_replenishment_tracking_summary_run_$RunStamp.err.log" in script
-    assert "etl_return_goods_run_$RunStamp.log" in script
-    assert "etl_return_goods_run_$RunStamp.err.log" in script
+    assert "etl_return_goods_run_" not in script
 
 
 def test_daily_update_task_sends_dingtalk_notifications():
@@ -69,13 +67,12 @@ def test_daily_update_task_sends_dingtalk_notifications():
     assert '-Stage "dashboard"' in script
     assert '-Stage "replenishment"' in script
     assert '-Stage "replenishment_tracking"' in script
-    assert '-Stage "return_goods"' in script
+    assert '-Stage "pricing"' in script
     assert '"--preflight-stdout", $PreflightStdoutLog' in script
     assert '"--preflight-stderr", $PreflightStderrLog' in script
     assert '"--tracking-stdout", $ReplenishmentTrackingStdoutLog' in script
     assert '"--tracking-stderr", $ReplenishmentTrackingStderrLog' in script
-    assert '"--return-goods-stdout", $ReturnGoodsStdoutLog' in script
-    assert '"--return-goods-stderr", $ReturnGoodsStderrLog' in script
+    assert "--return-goods-" not in script and "--return-strategy-" not in script
     assert '"--sales-role-stdout", $SalesRoleStdoutLog' in script
     assert '"--sales-role-stderr", $SalesRoleStderrLog' in script
 
@@ -112,7 +109,7 @@ def test_daily_update_filters_arguments_for_each_downstream_stage():
     assert "& $PythonExe -m etl.sales_role_snapshot_update @SalesRoleArgs" in script
     assert "& $PythonExe -m etl.replenishment_update @ReplenishmentArgs" in script
     assert "& $PythonExe -m etl.replenishment_tracking_summary_update @ReplenishmentTrackingArgs" in script
-    assert "& $PythonExe -m etl.return_goods_update @ReturnGoodsArgs" in script
+    assert "& $PythonExe -m etl.daily_pricing_update @args" in script
     assert '-ValueOptions @("--snapshot-date", "--period-end", "--periods")' in script
     assert '-ValueOptions @("--cutoff-date")' in script
 
@@ -126,7 +123,7 @@ def test_daily_update_filters_arguments_for_each_downstream_stage():
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows task entry")
-@pytest.mark.parametrize("failed_module", ["", "etl.replenishment_update", "etl.daily_pricing_update", "etl.return_goods_strategy_update"])
+@pytest.mark.parametrize("failed_module", ["", "etl.replenishment_update", "etl.daily_pricing_update", "etl.sales_role_snapshot_update"])
 def test_powershell_task_notifies_at_publication_boundaries_and_stops_on_failure(tmp_path, failed_module):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -161,14 +158,13 @@ def test_powershell_task_notifies_at_publication_boundaries_and_stops_on_failure
     notices = [(e['status'],e['stage']) for e in events if 'stage' in e]
     expected = ["etl.dashboard_source_preflight", "etl.dashboard_daily_update", "etl.replenishment_update",
                 "etl.replenishment_tracking_summary_update", "etl.product_performance_history_sync",
-                "etl.sales_role_snapshot_update", "etl.return_goods_update", "etl.daily_pricing_update",
-                "etl.return_goods_strategy_update"]
+                "etl.sales_role_snapshot_update", "etl.daily_pricing_update"]
     if failed_module:
         assert result.returncode == 7
         assert modules == expected[:expected.index(failed_module)+1]
         assert notices == ([("success", "replenishment")] if failed_module != "etl.replenishment_update" else []) + [
             ("failed", {"etl.daily_pricing_update":"pricing",
-                        "etl.return_goods_strategy_update":"return_strategy"}.get(failed_module,"replenishment"))]
+                        "etl.sales_role_snapshot_update":"sales_role"}.get(failed_module,"replenishment"))]
     else:
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         assert modules == expected
@@ -176,8 +172,7 @@ def test_powershell_task_notifies_at_publication_boundaries_and_stops_on_failure
         notice_index = events.index({'status':'success','stage':'replenishment'})
         assert events[notice_index-1]['module'] == 'etl.replenishment_update'
         assert events[notice_index+1]['module'] == 'etl.replenishment_tracking_summary_update'
-        strategy = next(e for e in events if e.get('module') == 'etl.return_goods_strategy_update')
-        assert strategy['args'] == ['--snapshot-date', '2026-10-15']
+        assert "etl.return_goods_strategy_update" not in modules
 
 
 def test_source_preflight_failure_notifies_and_exits_before_dashboard_etl():

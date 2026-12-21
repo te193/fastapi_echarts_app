@@ -69,11 +69,11 @@ def test_role_performance_trend_reads_the_populated_dashboard_daily_columns():
 
         def execute(self, sql, _params=None):
             normalized = " ".join(sql.split()).lower()
-            if "select max(dt_date)" in normalized and "dashboard_product_performance_daily" in normalized:
+            if "select max(dt_date)" in normalized and "dashboard_frozen_performance_20261214" in normalized:
                 self.row = {"latest_data_date": date(2026, 8, 11)}
                 self.rows = []
             elif (
-                "from dashboard_product_performance_daily" in normalized
+                "from dashboard_frozen_performance_20261214" in normalized
                 and "sales_amount" in normalized
                 and "order_gross_profit" in normalized
             ):

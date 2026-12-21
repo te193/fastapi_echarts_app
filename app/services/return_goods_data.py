@@ -6,6 +6,8 @@ from typing import Any
 
 import pymysql
 
+from app.dashboard_update_policy import DECEMBER_FREEZE
+
 from etl.replenishment_update import apply_database_ini_env
 
 SALES_ROLES = [("problem", "问题产品"), ("dog", "瘦狗产品"), ("potential", "潜力产品"), ("star", "明星产品")]
@@ -1270,7 +1272,7 @@ class ReturnGoodsDataService:
                         sum(coalesce(sales_amount, 0)) as sales_amount,
                         sum(coalesce(order_gross_profit, 0)) as order_gross_profit,
                         max(coalesce(afn_fulfillable_quantity, 0)) as fba_sellable
-                    from dashboard_product_performance_daily
+                    from dashboard_frozen_performance_20261214
                     where dt_date between %(source_start_date)s and %(source_end_date)s
                       and seller_name_new = %(seller_name_new)s
                       and country_category = %(country_category)s
@@ -1369,8 +1371,9 @@ class ReturnGoodsDataService:
                 """
                 select max(snapshot_date) as snapshot_date
                 from dashboard_limit_price_daily_snapshot
-                where snapshot_date <= current_date
-                """
+                where snapshot_date <= %s
+                """,
+                (DECEMBER_FREEZE,),
             )
             row = cursor.fetchone() or {}
         return row.get("snapshot_date")
@@ -1381,8 +1384,9 @@ class ReturnGoodsDataService:
                 """
                 select max(snapshot_date) as snapshot_date
                 from dashboard_listing_price_daily_snapshot
-                where snapshot_date <= current_date
-                """
+                where snapshot_date <= %s
+                """,
+                (DECEMBER_FREEZE,),
             )
             row = cursor.fetchone() or {}
         return row.get("snapshot_date")

@@ -13,6 +13,7 @@ from typing import Any
 
 import pymysql
 
+from app import dashboard_update_policy
 from etl.dashboard_daily_update import (
     PERIOD_PRESET_TABLES,
     SchemaConfig,
@@ -353,6 +354,30 @@ class DashboardDbService:
         self._meta_cache = payload
         self._meta_cache_at = datetime.now()
         return dict(payload)
+
+    @staticmethod
+    def _structure_bounds() -> dict[str, date]:
+        end = date.fromisoformat(dashboard_update_policy.STRUCTURE_PERIOD_END)
+        return {"min_date": end - timedelta(days=179), "max_date": end}
+
+    def get_structure_meta(self) -> dict[str, Any]:
+        # Keep the overview's cached dates independent of the retired period tables.
+        meta = self.get_meta().copy()
+        start, end = self._default_range(self._structure_bounds())
+        meta.update(default_start_date=format_day(start), default_end_date=format_day(end),
+                    latest_snapshot_date=dashboard_update_policy.FROZEN_SINCE)
+        return meta
+
+    def get_structure_payload(self, filters: dict[str, Any]) -> dict[str, Any]:
+        with self.connect() as conn:
+            window = self._resolve_window(conn, filters, structure_history=True)
+            daily = self._fetch_band_counts(conn, window, filters, "daily_sales_band", DAILY_SALES_BANDS)
+            margin = self._fetch_band_counts(conn, window, filters, "margin_band", MARGIN_BANDS)
+            matrix = self._fetch_matrix_counts(conn, window, filters)
+        stats = {"sku_count": sum(item["value"] for item in daily["items"]),
+                 "over_limit_count": sum(item["over_limit"] for item in daily["items"])}
+        return {"meta": self.get_structure_meta(), "daily_sales_chart": daily, "margin_chart": margin,
+                "matrix": matrix, "summary_hint": self._build_summary_from_stats(stats, matrix)}
 
     def get_dashboard_payload(self, filters: dict[str, Any]) -> dict[str, Any]:
         with self.connect() as conn:
@@ -1391,7 +1416,7 @@ class DashboardDbService:
         sort_dir: str = "",
     ) -> dict[str, Any]:
         with self.connect() as conn:
-            window = self._resolve_window(conn, filters)
+            window = self._resolve_window(conn, filters, structure_history=True)
             total = self._count_period_items(conn, window, filters)
             total_pages = max(1, math.ceil(total / page_size))
             safe_page = min(max(page, 1), total_pages)
@@ -1406,7 +1431,7 @@ class DashboardDbService:
             )
 
         return {
-            "meta": self.get_meta(),
+            "meta": self.get_structure_meta(),
             "rows": rows,
             "total": total,
             "page": safe_page,
@@ -1417,7 +1442,7 @@ class DashboardDbService:
 
     def get_detail_export_payload(self, filters: dict[str, Any]) -> dict[str, Any]:
         with self.connect() as conn:
-            window = self._resolve_window(conn, filters)
+            window = self._resolve_window(conn, filters, structure_history=True)
             columns, rows = self._fetch_period_export_rows(conn, window, filters)
 
         return {
@@ -1434,7 +1459,7 @@ class DashboardDbService:
         snapshot_date, period_start, period_end, item_key = decoded
 
         with self.connect(autocommit=True) as conn:
-            bounds = self._get_daily_bounds(conn)
+            bounds = self._structure_bounds()
             selected_table = self._preset_table_for_range(bounds["max_date"], period_start, period_end)
             if selected_table is None:
                 return {"error": "not_found"}
@@ -1557,8 +1582,8 @@ class DashboardDbService:
             )
             return [row["value"] for row in cursor.fetchall()]
 
-    def _resolve_window(self, conn, filters: dict[str, Any]) -> PeriodWindow:
-        bounds = self._get_daily_bounds(conn)
+    def _resolve_window(self, conn, filters: dict[str, Any], *, structure_history: bool = False) -> PeriodWindow:
+        bounds = self._structure_bounds() if structure_history else self._get_daily_bounds(conn)
         default_start, default_end = self._default_range(bounds)
         requested_start = parse_day(filters.get("start_date"))
         requested_end = parse_day(filters.get("end_date"))
@@ -1584,7 +1609,8 @@ class DashboardDbService:
             start_date = max(bounds["min_date"], bounds["max_date"] - timedelta(days=89))
             end_date = bounds["max_date"]
         period_code = {table: name for name, table in PERIOD_PRESET_TABLES.items()}[period_table]
-        snapshot_date = self._get_period_snapshot_date(conn, period_table, start_date, end_date)
+        snapshot_date = (date.fromisoformat(dashboard_update_policy.FROZEN_SINCE) if structure_history
+                         else self._get_period_snapshot_date(conn, period_table, start_date, end_date))
         return PeriodWindow(
             start_date=start_date,
             end_date=end_date,

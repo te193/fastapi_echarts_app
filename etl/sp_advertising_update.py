@@ -425,6 +425,9 @@ def run(start: date, end: date, dry_run: bool = False) -> dict[str, Any]:
 
 
 def main() -> int:
+    from app.dashboard_update_policy import skip_frozen_page_update
+    if skip_frozen_page_update("ad_performance"):
+        return 0
     parser = argparse.ArgumentParser(description="Load SP advertising daily facts into local MySQL")
     parser.add_argument("--start")
     parser.add_argument("--end")

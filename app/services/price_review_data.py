@@ -11,6 +11,8 @@ from typing import Any
 
 import pymysql
 
+from app.dashboard_update_policy import DECEMBER_FREEZE
+
 from app.services.station_sales_role import (
     FINANCE_BANDS,
     ROLE_DEFINITIONS,
@@ -1241,7 +1243,7 @@ class PriceReviewService:
         return clean_note
 
     def load(self, adjust_date: date | None = None, compare_days: int = 14) -> PriceReviewData:
-        adjust_date = adjust_date or self._latest_available_adjust_date(compare_days) or date.today()
+        adjust_date = adjust_date or self._latest_available_adjust_date(compare_days) or date.fromisoformat(DECEMBER_FREEZE)
         skus = self._load_skus_from_db(adjust_date, compare_days)
         overall = _build_overall(skus, compare_days)
         country_stats = _build_country_stats(skus)
@@ -1528,7 +1530,7 @@ class PriceReviewService:
                            sum(coalesce(sales_amount, 0)) as revenue,
                            sum(coalesce(order_gross_profit, 0)) as order_profit,
                            min(nullif(ranking, 0)) as small_rank
-                    from dashboard_product_performance_daily
+                    from dashboard_frozen_performance_20261214
                     where dt_date between %(start_date)s and %(end_date)s
                       and country = %(country)s
                       and seller_name_new = %(store)s
@@ -1594,7 +1596,7 @@ class PriceReviewService:
                     """
                     select min(dt_date) as earliest_data_date,
                            max(dt_date) as latest_data_date
-                    from dashboard_product_performance_daily
+                    from dashboard_frozen_performance_20261214
                     """
                 )
                 row = cursor.fetchone() or {}
@@ -1676,7 +1678,7 @@ class PriceReviewService:
         try:
             with self.connect() as conn, conn.cursor() as cursor:
                 cursor.execute(
-                    "select max(dt_date) as latest_data_date from dashboard_product_performance_daily"
+                    "select max(dt_date) as latest_data_date from dashboard_frozen_performance_20261214"
                 )
                 latest_data_date = (cursor.fetchone() or {}).get("latest_data_date")
                 cursor.execute(
@@ -1686,7 +1688,7 @@ class PriceReviewService:
                            sum(coalesce(sales_amount, 0)) as revenue,
                            sum(coalesce(order_gross_profit, 0)) as order_profit,
                            count(*) as source_rows
-                    from dashboard_product_performance_daily
+                    from dashboard_frozen_performance_20261214
                     where dt_date between %s and %s
                       and (country, seller_name_new, seller_sku_adj) in ({tuple_placeholders})
                     group by dt_date
@@ -1871,7 +1873,7 @@ class PriceReviewService:
         try:
             with self.connect() as conn:
                 with conn.cursor() as cursor:
-                    cursor.execute("select max(dt_date) as max_date from dashboard_product_performance_daily")
+                    cursor.execute("select max(dt_date) as max_date from dashboard_frozen_performance_20261214")
                     return (cursor.fetchone() or {}).get("max_date")
         except pymysql.MySQLError:
             return None
@@ -2277,7 +2279,7 @@ class PriceReviewService:
         days: int = 30,
         include_all: bool = False,
     ) -> list[dict[str, Any]]:
-        today = date.today()
+        today = min(date.today(), date.fromisoformat(DECEMBER_FREEZE))
         start_date = today - timedelta(days=days - 1)
         counts: dict[date, int] = {}
         latest_data_date = self._latest_product_data_date()
@@ -2329,7 +2331,7 @@ class PriceReviewService:
                 "count": count,
                 "note": notes.get(d, ""),
                 "clickable": clickable,
-                "is_today": d == today,
+                "is_today": d == date.today(),
                 "is_weekend": d.weekday() >= 5,
             })
         return result

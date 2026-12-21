@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+from app import dashboard_update_policy as policy
 from etl.dashboard_daily_update import DEFAULT_STEP_ORDER, build_schema_config, clean_identifier, connect_source
 
 
@@ -18,7 +19,11 @@ _REPLENISHMENT_INPUTS = {
 EARLY_DASHBOARD_STEPS = ",".join(step for step in DEFAULT_STEP_ORDER if step in _REPLENISHMENT_INPUTS)
 # Independent summaries can run while the adjustment queue is pending.
 # Limit prices use the latest dated batch available in the pricing table.
-PRICING_STEPS = ",".join(step for step in DEFAULT_STEP_ORDER if step not in _REPLENISHMENT_INPUTS)
+PRICING_STEPS = ",".join(
+    step for step in DEFAULT_STEP_ORDER
+    if step not in _REPLENISHMENT_INPUTS
+    and not (policy.DASHBOARD_UPDATES_FROZEN and step in policy.FROZEN_ETL_STEPS)
+)
 PRICING_PROCEDURES = (
     "proc_lx_sale_adjust_price_queue",
 )
@@ -27,7 +32,7 @@ _LIMIT_INDEX = _LATE_STEPS.index('limit_price_snapshot')
 PRICING_PHASES = (
     (','.join(_LATE_STEPS[:_LIMIT_INDEX]), ()),
     (','.join(_LATE_STEPS[_LIMIT_INDEX:]), PRICING_PROCEDURES),
-)
+) if 'price_review_source_load' in _LATE_STEPS else ((PRICING_STEPS, ()),)
 
 
 def wait_for_pricing_sources(conn, schemas, snapshot_date: date, *,

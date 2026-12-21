@@ -893,6 +893,9 @@ def build_recommendations(cutoff: date | None = None, dry_run: bool = False, con
 
 
 def main() -> int:
+    from app.dashboard_update_policy import skip_frozen_page_update
+    if skip_frozen_page_update("ad_performance"):
+        return 0
     parser = argparse.ArgumentParser(description="Build local SP advertising recommendations")
     parser.add_argument("--cutoff-date")
     parser.add_argument("--dry-run", action="store_true")

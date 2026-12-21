@@ -1145,6 +1145,9 @@ def latest_product_date() -> date:
 
 
 def main() -> None:
+    from app.dashboard_update_policy import skip_frozen_page_update
+    if skip_frozen_page_update("return_goods"):
+        return
     parser = argparse.ArgumentParser(description="Build return-goods event table.")
     parser.add_argument("--snapshot-date", help="Snapshot date, format YYYY-MM-DD. Default: latest product date.")
     parser.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS)

@@ -160,6 +160,9 @@ def refresh_term_protection_context(target_connection=None, source_connection=No
 
 
 def main() -> int:
+    from app.dashboard_update_policy import skip_frozen_page_update
+    if skip_frozen_page_update("ad_performance"):
+        return 0
     print(json.dumps(refresh_term_protection_context(), ensure_ascii=False, default=str))
     return 0
 

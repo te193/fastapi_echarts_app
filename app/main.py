@@ -1406,7 +1406,9 @@ def api_country_label_hub_msku(
 
 
 @app.get("/api/meta")
-def api_meta() -> dict:
+def api_meta(structure_history: bool = False) -> dict:
+    if structure_history:
+        return dashboard_service.get_structure_meta()
     return dashboard_service.get_meta()
 
 
@@ -1586,6 +1588,7 @@ def api_sales_role_lifecycle_export(
 
 @app.get("/api/dashboard")
 def api_dashboard(
+    structure_history: bool = False,
     start_date: Optional[str] = Query(default=None),
     end_date: Optional[str] = Query(default=None),
     site: str = Query(default="all"),
@@ -1605,6 +1608,8 @@ def api_dashboard(
         margin_band=margin_band,
         keyword=keyword,
     )
+    if structure_history:
+        return dashboard_service.get_structure_payload(filters)
     return dashboard_service.get_dashboard_payload(filters)
 
 

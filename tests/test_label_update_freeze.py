@@ -22,10 +22,9 @@ def test_daily_run_excludes_frozen_labels_and_keeps_business_updates(tmp_path, p
         'etl.dashboard_source_preflight', 'etl.dashboard_daily_update',
         'etl.replenishment_update', 'etl.replenishment_tracking_summary_update',
         'etl.product_performance_history_sync', 'etl.sales_role_snapshot_update',
-        'etl.return_goods_update', 'etl.daily_pricing_update',
-        'etl.return_goods_strategy_update',
+        'etl.daily_pricing_update',
     }
-    assert len(result.step_results) == 9
+    assert len(result.step_results) == 7
     assert all(r.status == 'success' for r in result.step_results)
     assert [(n.status, n.stage) for n in notices] == [
         ('success', 'replenishment'), ('success', 'all'),

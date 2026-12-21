@@ -51,8 +51,8 @@ def test_real_run_persists_wall_time_step_results_and_console_log(tmp_path, exit
     assert 'real child progress' in (folder / 'etl_orchestrator_run_20261016_182000.log').read_text(encoding='utf-8')
 
 
-def test_parallel_pricing_overlaps_roles_but_strategy_waits_for_both_branches(tmp_path):
-    pricing_started, roles_started, pricing_done, returns_done = (Event() for _ in range(4))
+def test_parallel_pricing_overlaps_roles_without_retired_jobs(tmp_path):
+    pricing_started, roles_started = Event(), Event()
     events = []
     lock = Lock()
     def execute(command, out, err, emit):
@@ -62,15 +62,9 @@ def test_parallel_pricing_overlaps_roles_but_strategy_waits_for_both_branches(tm
         if module == 'etl.daily_pricing_update':
             pricing_started.set()
             assert roles_started.wait(3), 'pricing and roles must overlap'
-            assert returns_done.wait(3), 'return goods must run while pricing is running'
-            pricing_done.set()
         elif module == 'etl.sales_role_snapshot_update':
             roles_started.set()
             assert pricing_started.wait(3)
-        elif module == 'etl.return_goods_update':
-            returns_done.set()
-        elif module == 'etl.return_goods_strategy_update':
-            assert pricing_done.is_set() and returns_done.is_set()
         return 0
     result = runner.run_daily_update(
         project_root=tmp_path, parallel_pricing=True, step_executor=execute,
@@ -82,8 +76,7 @@ def test_parallel_pricing_overlaps_roles_but_strategy_waits_for_both_branches(tm
     assert [r.step.key for r in result.step_results] == [s.key for s in runner.DEFAULT_STEPS]
 
 
-@pytest.mark.parametrize('failed_module', ['etl.daily_pricing_update', 'etl.sales_role_snapshot_update',
-                                         'etl.return_goods_update'])
+@pytest.mark.parametrize('failed_module', ['etl.daily_pricing_update', 'etl.sales_role_snapshot_update'])
 def test_parallel_failure_drains_running_work_and_blocks_return_strategy(tmp_path, failed_module):
     pricing_started, roles_started, pricing_done = (Event() for _ in range(3))
     notifications, modules = [], []
@@ -104,11 +97,9 @@ def test_parallel_failure_drains_running_work_and_blocks_return_strategy(tmp_pat
     )
     assert result.exit_code == 7
     assert pricing_done.is_set()
-    assert 'etl.return_goods_strategy_update' not in modules
+    assert not {'etl.return_goods_strategy_update', 'etl.return_goods_update'}.intersection(modules)
     assert not any(n.stage == 'all' for n in notifications)
     assert any(n.status == 'failed' for n in notifications)
-    if failed_module == 'etl.sales_role_snapshot_update':
-        assert 'etl.return_goods_update' not in modules
 
 
 def test_parallel_mode_never_moves_pricing_ahead_of_history_or_early_failure(tmp_path):
@@ -161,7 +152,7 @@ def test_runner_filters_arguments_like_the_scheduled_powershell_entry(tmp_path):
     assert args['etl.sales_role_snapshot_update'] == [
         '--snapshot-date', '2026-10-16', '--periods', '7d,14d,30d,90d', '--dry-run']
     assert args['etl.replenishment_tracking_summary_update'] == ['--cutoff-date=2026-10-16', '--dry-run']
-    assert args['etl.return_goods_strategy_update'] == ['--snapshot-date', '2026-10-15', '--dry-run']
+    assert 'etl.return_goods_strategy_update' not in args
 
 
 def test_runner_keeps_notification_stdout_and_stderr_logs(tmp_path, monkeypatch):

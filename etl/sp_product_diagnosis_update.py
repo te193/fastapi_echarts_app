@@ -432,6 +432,9 @@ def build_product_diagnosis(cutoff: date | None = None, dry_run: bool = False, c
 
 
 def main() -> int:
+    from app.dashboard_update_policy import skip_frozen_page_update
+    if skip_frozen_page_update("ad_performance"):
+        return 0
     parser=argparse.ArgumentParser(description="更新SP广告产品诊断本地结果")
     parser.add_argument("--cutoff-date", type=date.fromisoformat)
     parser.add_argument("--dry-run", action="store_true")

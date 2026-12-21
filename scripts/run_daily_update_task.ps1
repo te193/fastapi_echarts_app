@@ -123,12 +123,6 @@ $ReplenishmentArgs = @(Select-DashboardTaskArguments -SourceArgs $args `
 $ReplenishmentTrackingArgs = @(Select-DashboardTaskArguments -SourceArgs $args `
     -ValueOptions @("--cutoff-date") `
     -SwitchOptions @("--dry-run"))
-$ReturnGoodsArgs = @(Select-DashboardTaskArguments -SourceArgs $args `
-    -ValueOptions @("--snapshot-date", "--lookback-days", "--batch-size") `
-    -SwitchOptions @("--dry-run"))
-$ReturnStrategyArgs = @(Select-DashboardTaskArguments -SourceArgs $args `
-    -ValueOptions @("--biz-date") `
-    -SwitchOptions @("--dry-run") | ForEach-Object { $_.Replace("--biz-date", "--snapshot-date") })
 
 $PreflightStdoutLog = Join-Path $LogDir "etl_source_preflight_run_$RunStamp.log"
 $PreflightStderrLog = Join-Path $LogDir "etl_source_preflight_run_$RunStamp.err.log"
@@ -142,12 +136,8 @@ $ReplenishmentStdoutLog = Join-Path $LogDir "etl_replenishment_run_$RunStamp.log
 $ReplenishmentStderrLog = Join-Path $LogDir "etl_replenishment_run_$RunStamp.err.log"
 $ReplenishmentTrackingStdoutLog = Join-Path $LogDir "etl_replenishment_tracking_summary_run_$RunStamp.log"
 $ReplenishmentTrackingStderrLog = Join-Path $LogDir "etl_replenishment_tracking_summary_run_$RunStamp.err.log"
-$ReturnGoodsStdoutLog = Join-Path $LogDir "etl_return_goods_run_$RunStamp.log"
-$ReturnGoodsStderrLog = Join-Path $LogDir "etl_return_goods_run_$RunStamp.err.log"
 $PricingStdoutLog = Join-Path $LogDir "etl_pricing_run_$RunStamp.log"
 $PricingStderrLog = Join-Path $LogDir "etl_pricing_run_$RunStamp.err.log"
-$ReturnStrategyStdoutLog = Join-Path $LogDir "etl_return_strategy_run_$RunStamp.log"
-$ReturnStrategyStderrLog = Join-Path $LogDir "etl_return_strategy_run_$RunStamp.err.log"
 $DingTalkNotifyScript = Join-Path $ProjectRoot "scripts\notify_daily_task_dingtalk.py"
 $DingTalkStdoutLog = Join-Path $LogDir "dingtalk_notify_run_$RunStamp.log"
 $DingTalkStderrLog = Join-Path $LogDir "dingtalk_notify_run_$RunStamp.err.log"
@@ -189,12 +179,8 @@ function Send-DashboardDingTalkNotification {
         "--replenishment-stderr", $ReplenishmentStderrLog,
         "--tracking-stdout", $ReplenishmentTrackingStdoutLog,
         "--tracking-stderr", $ReplenishmentTrackingStderrLog,
-        "--return-goods-stdout", $ReturnGoodsStdoutLog,
-        "--return-goods-stderr", $ReturnGoodsStderrLog,
         "--pricing-stdout", $PricingStdoutLog,
-        "--pricing-stderr", $PricingStderrLog,
-        "--return-strategy-stdout", $ReturnStrategyStdoutLog,
-        "--return-strategy-stderr", $ReturnStrategyStderrLog
+        "--pricing-stderr", $PricingStderrLog
     )
 
     if ($ErrorMessage) {
@@ -324,23 +310,6 @@ if ($SalesRoleExitCode -ne 0) {
 }
 
 Write-Host "Sales role ETL finished at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-Write-Host "Return goods ETL started at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-Write-Host "Return goods stdout log : $ReturnGoodsStdoutLog"
-Write-Host "Return goods stderr log : $ReturnGoodsStderrLog"
-
-$PreviousErrorActionPreference = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
-& $PythonExe -m etl.return_goods_update @ReturnGoodsArgs > $ReturnGoodsStdoutLog 2> $ReturnGoodsStderrLog
-$ReturnGoodsExitCode = $LASTEXITCODE
-$ErrorActionPreference = $PreviousErrorActionPreference
-
-if ($ReturnGoodsExitCode -ne 0) {
-    Send-DashboardDingTalkNotification -Status "failed" -Stage "return_goods" -ExitCode $ReturnGoodsExitCode -ErrorMessage "Return goods ETL failed with exit code $ReturnGoodsExitCode. See $ReturnGoodsStdoutLog and $ReturnGoodsStderrLog."
-    Write-Error "Return goods ETL failed with exit code $ReturnGoodsExitCode. See $ReturnGoodsStdoutLog and $ReturnGoodsStderrLog." -ErrorAction Continue
-    exit $ReturnGoodsExitCode
-}
-
-Write-Host "Return goods ETL finished at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 Write-Host "Pricing and dependent analysis ETL started at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 Write-Host "Pricing stdout log : $PricingStdoutLog"
 Write-Host "Pricing stderr log : $PricingStderrLog"
@@ -356,17 +325,5 @@ if ($PricingExitCode -ne 0) {
 }
 Write-Host "Pricing and dependent analysis ETL finished at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 
-Write-Host "Return goods strategy snapshot started. Suggestions only; no price or advertising execution."
-$PreviousErrorActionPreference = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
-& $PythonExe -m etl.return_goods_strategy_update @ReturnStrategyArgs > $ReturnStrategyStdoutLog 2> $ReturnStrategyStderrLog
-$ReturnStrategyExitCode = $LASTEXITCODE
-$ErrorActionPreference = $PreviousErrorActionPreference
-if ($ReturnStrategyExitCode -ne 0) {
-    Send-DashboardDingTalkNotification -Status "failed" -Stage "return_strategy" -ExitCode $ReturnStrategyExitCode -ErrorMessage "Return strategy snapshot failed. See $ReturnStrategyStdoutLog and $ReturnStrategyStderrLog."
-    Write-Error "Return strategy snapshot failed; previous successful snapshot retained. See $ReturnStrategyStdoutLog and $ReturnStrategyStderrLog." -ErrorAction Continue
-    exit $ReturnStrategyExitCode
-}
-Write-Host "Return goods strategy snapshot finished at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-Write-Host "Daily update finished: 9 active steps; retired label jobs are excluded."
+Write-Host "Daily update finished: 7 active steps."
 Send-DashboardDingTalkNotification -Status "success" -Stage "all" -ExitCode 0

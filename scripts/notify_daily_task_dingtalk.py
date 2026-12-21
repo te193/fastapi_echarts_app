@@ -458,7 +458,8 @@ def _format_business_result_summary(
         ),
         tracking_result_line,
         f"- 国家维度补货明细：已重新计算，约 {_format_approx_count(country_metrics)}",
-        f"- 价格复盘：已更新，约 {_format_approx_count(_core_count(dashboard_detail, 'price_review'), '条结果')}",
+        *([f"- 价格复盘：已更新，约 {_format_approx_count(_core_count(dashboard_detail, 'price_review'), '条结果')}"]
+          if _core_count(dashboard_detail, "price_review") else []),
         "",
         "#### 业务验收",
         f"- 商品表现：{_format_number(product_result)} 条",
@@ -613,8 +614,10 @@ def _format_enriched_business_result_summary(
     core_index = lines.index(core_heading)
     extra_durations = [
         f"- \u9500\u552e\u89d2\u8272 ETL\uff1a{_format_duration(_duration_seconds(sales_role_stderr, sales_role_stdout))}",
-        f"- \u8fd4\u5382\u54c1 ETL\uff1a{_format_duration(_duration_seconds(return_goods_stderr, return_goods_stdout))}",
     ]
+    if return_goods_stdout.is_file():
+        extra_durations.append(
+            f"- 返厂品 ETL：{_format_duration(_duration_seconds(return_goods_stderr, return_goods_stdout))}")
     if label_evidence_stdout.is_file():
         extra_durations.insert(1,
             f"- 标签证据 ETL：{_format_duration(_duration_seconds(label_evidence_stderr, label_evidence_stdout))}")
@@ -884,9 +887,11 @@ def build_markdown(
                 ),
             ]
         )
-        # The nine-step flow ends with return strategy. Accept historical
-        # stockout logs when rendering an older run without that final log.
-        final_log = return_strategy_stdout if return_strategy_stdout and return_strategy_stdout.is_file() else stockout_stdout
+        final_log = max(
+            (path for path in (return_strategy_stdout, stockout_stdout, pricing_stdout, sales_role_stdout)
+             if path and path.is_file()),
+            key=lambda path: path.stat().st_mtime, default=stockout_stdout,
+        )
         total_seconds = _duration_seconds(preflight_stderr, final_log)
         if total_seconds is not None:
             lines = [f"- 总耗时：{_format_duration(total_seconds)}"

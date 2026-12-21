@@ -163,7 +163,11 @@
         {% if dashboard_update_policy.DASHBOARD_UPDATES_FROZEN and page in dashboard_update_policy.FROZEN_PAGE_IDS %}
         <aside class="freeze-notice" role="status" aria-label="页面数据更新状态">
           <strong>数据已停止更新</strong>
-          <p>自 {{ dashboard_update_policy.FROZEN_SINCE }} 起，保留历史结果，页面不再生成新快照。</p>
+          {% if page in dashboard_update_policy.STRUCTURE_PAGE_IDS %}
+          <p>数据截至 {{ dashboard_update_policy.STRUCTURE_PERIOD_END }}，保留 {{ dashboard_update_policy.PAGE_FREEZE_DATES[page] }} 生成的历史快照供查询。</p>
+          {% else %}
+          <p>自 {{ dashboard_update_policy.PAGE_FREEZE_DATES[page] }} 起，保留历史结果，页面不再生成新快照。</p>
+          {% endif %}
         </aside>
         {% endif %}
         {% block content %}{% endblock %}

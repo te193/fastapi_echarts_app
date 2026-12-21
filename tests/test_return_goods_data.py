@@ -60,7 +60,7 @@ class ReturnGoodsServiceSqlTests(unittest.TestCase):
         self.assertEqual(date(2026, 6, 30), start_day)
         self.assertEqual(date(2026, 6, 30), end_day)
 
-    def test_price_snapshots_use_database_current_date(self):
+    def test_price_snapshots_stop_at_freeze_date(self):
         class Cursor:
             def __init__(self):
                 self.statements = []
@@ -95,8 +95,8 @@ class ReturnGoodsServiceSqlTests(unittest.TestCase):
         statements = [statement for cursor in conn.cursors for statement in cursor.statements]
         self.assertEqual(2, len(statements))
         for sql, params in statements:
-            self.assertIn("snapshot_date <= current_date", sql)
-            self.assertIsNone(params)
+            self.assertIn("snapshot_date <= %s", sql)
+            self.assertEqual(("2026-12-14",), params)
 
     def test_build_where_supports_pre_stockout_sales_role_filter(self):
         service = ReturnGoodsDataService()

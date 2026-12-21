@@ -29,7 +29,7 @@ def test_role_source_status_reads_local_performance_instead_of_remote_label_cach
     assert result["calculation_mode"] == "local"
     assert result["latest_data_date"] == "2026-10-19"
     queries = " ".join(call.args[0] for call in cursor.execute.call_args_list)
-    assert "dashboard_product_performance_daily" in queries
+    assert "dashboard_frozen_performance_20261214" in queries
     assert "station_sales_role_recent_cache" not in queries
 
 

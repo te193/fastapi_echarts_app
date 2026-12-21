@@ -3984,11 +3984,15 @@ def apply_frozen_step_policy(step_names: Iterable[str]) -> list[str]:
     from app import dashboard_update_policy
 
     selected = list(step_names)
+    if not dashboard_update_policy.DASHBOARD_UPDATES_FROZEN:
+        return selected
     skipped = [name for name in selected if name in dashboard_update_policy.FROZEN_ETL_STEPS]
     for name in skipped:
+        frozen_since = (dashboard_update_policy.DECEMBER_FREEZE
+                        if name in dashboard_update_policy.DECEMBER_STEPS else dashboard_update_policy.FROZEN_SINCE)
         print(
             f"[skipped] {name}: {dashboard_update_policy.FROZEN_MESSAGE} "
-            f"冻结日期：{dashboard_update_policy.FROZEN_SINCE}"
+            f"冻结日期：{frozen_since}"
         )
     return [name for name in selected if name not in dashboard_update_policy.FROZEN_ETL_STEPS]
 
@@ -4107,7 +4111,7 @@ def main() -> None:
     schemas = build_schema_config()
     print_plan(step_names, params, schemas)
 
-    if args.dry_run:
+    if args.dry_run or (not step_names and not args.connection_test):
         return
 
     if args.connection_test:

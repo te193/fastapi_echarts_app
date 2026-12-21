@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -130,25 +130,11 @@ DEFAULT_STEPS = (
         "sales_role",
     ),
     EtlStep(
-        "return_goods",
-        "返厂品 ETL",
-        "etl.return_goods_update",
-        "etl_return_goods_run",
-        "return_goods",
-    ),
-    EtlStep(
         "pricing",
         "定价及依赖分析 ETL",
         "etl.daily_pricing_update",
         "etl_pricing_run",
         "pricing",
-    ),
-    EtlStep(
-        "return_strategy",
-        "返场品运营策略预计算",
-        "etl.return_goods_strategy_update",
-        "etl_return_strategy_run",
-        "return_strategy",
     ),
 )
 
@@ -169,7 +155,7 @@ def parse_args(argv: Sequence[str] | None = None) -> RunnerOptions:
         help="Validate the ETL flow without writing result tables or sending DingTalk.",
     )
     parser.add_argument("--serial", action="store_true",
-                        help="Run pricing after return goods without overlapping branches.")
+                        help="Run pricing after sales roles without overlapping branches.")
     parser.add_argument("--no-notify", action="store_true",
                         help="Perform real updates without sending milestone or final messages.")
     known, _unknown = parser.parse_known_args(raw_args)
@@ -377,9 +363,7 @@ def build_notification_command(
     sales_role = logs.get("sales_role")
     replenishment = logs.get("replenishment")
     tracking = logs.get("replenishment_tracking")
-    return_goods = logs.get("return_goods")
     pricing = logs.get("pricing")
-    return_strategy = logs.get("return_strategy")
     command = [
         python_executable,
         str(project_root / "scripts" / "notify_daily_task_dingtalk.py"),
@@ -413,21 +397,15 @@ def build_notification_command(
         str(tracking.stdout),
         "--tracking-stderr",
         str(tracking.stderr),
-        "--return-goods-stdout",
-        str(return_goods.stdout),
-        "--return-goods-stderr",
-        str(return_goods.stderr),
         "--pricing-stdout",
         str(pricing.stdout),
         "--pricing-stderr",
         str(pricing.stderr),
-        "--return-strategy-stdout",
-        str(return_strategy.stdout),
-        "--return-strategy-stderr",
-        str(return_strategy.stderr),
     ]
     # Older in-flight runs and archived runs may still supply these logs.
     for key, option in (
+        ('return_goods', 'return-goods'),
+        ('return_strategy', 'return-strategy'),
         ('label_evidence', 'label-evidence'),
         ('stockout_historical_operating', 'stockout'),
         ('label_analysis', 'label-analysis'),
@@ -503,30 +481,10 @@ def _touch_logs(logs: DailyLogPaths) -> None:
 
 
 def _run_pricing_branches(indexed_steps, execute_step) -> list[StepResult]:
-    """Two workers: roles -> return goods, alongside pricing; drain on failure.
-
-    Called only after the standard chain has completed product history writes.
-    Neither branch writes the other's business inputs. No labels may start until
-    every running child has exited successfully.
-    """
-    roles, returns, pricing = indexed_steps
-    completed = {}
-    failed = False
+    """Drain both branches, including on failure, and report in schedule order."""
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix='daily-etl') as pool:
-        running = {pool.submit(execute_step, *item): item for item in (roles, pricing)}
-        while running:
-            done, _ = wait(running, return_when=FIRST_COMPLETED)
-            batch = []
-            for future in done:
-                index, step = running.pop(future)
-                result = future.result()
-                completed[index] = result
-                batch.append(result)
-                if result.status == 'failed':
-                    failed = True
-            if not failed and any(result.step.key == 'sales_role' for result in batch):
-                running[pool.submit(execute_step, *returns)] = returns
-    return [completed[index] for index in sorted(completed)]
+        futures = [pool.submit(execute_step, *item) for item in indexed_steps]
+        return [future.result() for future in futures]
 
 
 def run_daily_update(
@@ -555,7 +513,7 @@ def run_daily_update(
     logs = build_log_paths(project_root, run_stamp)
     selected_steps = tuple(steps)
     # Explicit administrative steps still receive logs and the freeze guard;
-    # they are never restored to the default nine-step plan.
+    # they are never restored to the default plan.
     for step in selected_steps:
         logs.by_step.setdefault(step.key, StepLogPaths(
             stdout=project_root / 'logs' / f'{step.log_prefix}_{run_stamp}.log',
@@ -773,8 +731,7 @@ def run_daily_update(
     indexed_steps = list(enumerate(selected_steps, start=1))
     groups = [[item] for item in indexed_steps]
     if use_parallel:
-        # The prefix (including history corrections) and every label consumer
-        # retain their publication barriers and original serial order.
+        # Both branches require completed product history corrections.
         branch_start = next(i for i, (_, step) in enumerate(indexed_steps) if step.key == 'sales_role')
         branch_end = next(i for i, (_, step) in enumerate(indexed_steps) if step.key == 'pricing') + 1
         groups = groups[:branch_start] + [indexed_steps[branch_start:branch_end]] + groups[branch_end:]
