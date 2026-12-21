@@ -13,9 +13,9 @@ from etl import replenishment_tracking_summary_update as summary_update
 
 DAY = date(2026, 10, 13)
 CASES = [
-    (7, 42, 20, "明星产品"),
-    (14, 28, 12, "潜力产品"),
-    (30, 60, 4, "瘦狗产品"),
+    (7, 42, 20, "潜力产品"),
+    (14, 28, 36, "明星产品"),
+    (30, 60, 15, "瘦狗产品"),
     (90, 0, None, "问题产品"),
 ]
 
@@ -33,7 +33,8 @@ def mixed_role_store(local_store):
                 cur_date date, country_category varchar(64), seller_name_new varchar(128),
                 seller_sku_adj varchar(128), max_sku varchar(128),
                 support_replenish_level varchar(32), support_replenish_level_sort int,
-                daily_avg_sales decimal(18,4)
+                daily_avg_sales decimal(18,4), asin_merge_flag tinyint,
+                final_sales_30d decimal(18,4)
             ) default charset=utf8mb4 collate=utf8mb4_unicode_ci
         """)
         cursor.execute(summary_update.CREATE_SUMMARY_SQL)
@@ -48,7 +49,7 @@ def mixed_role_store(local_store):
         for sku in ("sku", "no-evidence"):
             cursor.execute("""
                 insert into dashboard_pur_plan_replenish_data
-                values (%s,'欧洲站','shop',%s,%s,'level1',1,99)
+                values (%s,'欧洲站','shop',%s,%s,'level1',1,99,0,null)
             """, (DAY, sku, sku))
             cursor.execute("""
                 insert into dashboard_replenishment_tracking_summary
@@ -130,7 +131,7 @@ def test_summary_etl_role_ctes_accept_mixed_collations_without_running_etl(mixed
         cursor.execute(query, {"cutoff_date": DAY})
         rows = {row["seller_sku_adj"]: row for row in cursor.fetchall()}
     assert rows["sku"] == {
-        "seller_sku_adj": "sku", "role_7d": "明星产品", "role_14d": "潜力产品",
+        "seller_sku_adj": "sku", "role_7d": "潜力产品", "role_14d": "明星产品",
         "role_30d": "瘦狗产品", "role_90d": "问题产品",
     }
     assert all(rows["no-evidence"][f"role_{period}d"] is None for period in (7, 14, 30, 90))

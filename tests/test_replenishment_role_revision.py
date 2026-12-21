@@ -22,13 +22,14 @@ def _unicode_ci(left, right):
 
 @pytest.mark.parametrize("daily,margin,want", [
     (0, None, "问题产品"), (0, .3, "问题产品"),
-    (.5, .05, "瘦狗产品"), (.5, .049, "问题产品"),
-    (1, .049, "问题产品"), (1.001, .049, "瘦狗产品"),
-    (1, .05, "瘦狗产品"), (1, .10, "潜力产品"),
-    (3, .25, "潜力产品"), (3, .251, "明星产品"),
-    (5, .15, "潜力产品"), (5, .25, "潜力产品"),
-    (5, .251, "明星产品"), (5.001, .15, "潜力产品"),
-    (5.001, .151, "明星产品"), (6, .049, "瘦狗产品"),
+    (.5, .1999, "问题产品"), (.5, .20, "瘦狗产品"),
+    (1, .049, "瘦狗产品"), (1, .1999, "瘦狗产品"),
+    (1, .20, "潜力产品"),
+    (5, .1999, "瘦狗产品"), (5, .25, "潜力产品"),
+    (5, .35, "潜力产品"), (5, .3501, "明星产品"),
+    (5.001, .1999, "瘦狗产品"), (5.001, .20, "潜力产品"),
+    (5.001, .2499, "潜力产品"), (5.001, .25, "明星产品"),
+    (6, -.05, "瘦狗产品"),
     (2, None, None), (None, .3, None),
 ])
 def test_role_sql_boundaries(daily, margin, want):
@@ -266,13 +267,13 @@ def test_persisted_30d_role_uses_the_same_new_case():
     start = sql.index("    case\n        when (role_sales_30 / 30.0)")
     expr = sql[start:sql.index(" as abcd_category",start)].strip()
     with sqlite3.connect(":memory:") as db:
-        assert db.execute(f"select {expr} from (select 60 as role_sales_30, 0.04 as pprofit_ratio_30)").fetchone()[0] == "瘦狗产品"
+        assert db.execute(f"select {expr} from (select 180 as role_sales_30, 0.20 as pprofit_ratio_30)").fetchone()[0] == "潜力产品"
 
 
 def test_summary_etl_classifies_own_metrics_instead_of_stored_old_role():
     with sqlite3.connect(":memory:") as db:
         expr = replenishment_tracking_summary_update.PRODUCT_CATEGORY_30D_SQL
-        value = db.execute(f"select {expr} from (select 2 as role_daily_sales_30d, 0.04 as role_margin_rate_30d, '问题产品' as abcd_category) l").fetchone()[0]
+        value = db.execute(f"select {expr} from (select 2 as role_daily_sales_30d, 0.15 as role_margin_rate_30d, '潜力产品' as abcd_category) l").fetchone()[0]
     assert value == "瘦狗产品"
 
 

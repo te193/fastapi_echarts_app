@@ -936,12 +936,11 @@ class ReplenishmentUpdateSqlTests(unittest.TestCase):
         sql = replenishment_update.REPLENISHMENT_RESULT_SQL
 
         self.assertIn("coalesce(m.sales_30, 0) / ks.r_30d_salable_days", sql)
-        self.assertIn("when (role_sales_30 / 30.0) > 5 and (pprofit_ratio_30) > 0.15", sql)
-        self.assertIn("when (role_sales_30 / 30.0) between 1 and 5 and (pprofit_ratio_30) > 0.25", sql)
-        self.assertIn("'明星产品'", sql)
-        self.assertIn("'潜力产品'", sql)
-        self.assertIn("'瘦狗产品'", sql)
-        self.assertIn("'问题产品'", sql)
+        self.assertIn("m.sales_30 as role_sales_30", sql)
+        self.assertIn("m.pprofit_30 / nullif(m.amount_30, 0) as pprofit_ratio_30", sql)
+        category_sql = sql.split(" as abcd_category", 1)[0].rsplit("    case\n", 1)[1]
+        self.assertIn("(role_sales_30 / 30.0)", category_sql)
+        self.assertIn("(pprofit_ratio_30)", category_sql)
 
     def test_replenishment_result_stores_90d_and_180d_category_metrics(self):
         ddl = "\n".join(replenishment_update.DDL_STATEMENTS)

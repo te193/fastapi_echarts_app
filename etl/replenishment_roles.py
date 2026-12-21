@@ -36,19 +36,18 @@ def expression_period(expr: str) -> int:
 
 
 def role_case(daily: str, margin: str) -> str:
-    """Unknown evidence remains unclassified; zero sales is a problem role."""
+    """Overall roles from DWS dictionary labels 101–104."""
     return f"""case
         when ({daily}) is null then null
         when ({daily}) = 0 then '问题产品'
         when ({margin}) is null then null
-        when ({daily}) > 5 and ({margin}) > 0.15 then '明星产品'
-        when ({daily}) between 1 and 5 and ({margin}) > 0.25 then '明星产品'
-        when ({daily}) > 5 and ({margin}) between 0.05 and 0.15 then '潜力产品'
-        when ({daily}) between 1 and 5 and ({margin}) between 0.10 and 0.25 then '潜力产品'
-        when ({daily}) between 1 and 5 and ({margin}) >= 0.05 and ({margin}) < 0.10 then '瘦狗产品'
-        when ({daily}) > 0 and ({daily}) < 1 and ({margin}) >= 0.05 then '瘦狗产品'
-        when ({daily}) > 1 and ({margin}) < 0.05 then '瘦狗产品'
-        when ({daily}) > 0 and ({daily}) <= 1 and ({margin}) < 0.05 then '问题产品'
+        when ({daily}) > 5 and ({margin}) >= 0.25 then '明星产品'
+        when ({daily}) between 1 and 5 and ({margin}) > 0.35 then '明星产品'
+        when ({daily}) > 5 and ({margin}) >= 0.20 and ({margin}) < 0.25 then '潜力产品'
+        when ({daily}) between 1 and 5 and ({margin}) between 0.20 and 0.35 then '潜力产品'
+        when ({daily}) >= 1 and ({margin}) < 0.20 then '瘦狗产品'
+        when ({daily}) > 0 and ({daily}) < 1 and ({margin}) >= 0.20 then '瘦狗产品'
+        when ({daily}) > 0 and ({daily}) < 1 and ({margin}) < 0.20 then '问题产品'
         else null end"""
 
 
