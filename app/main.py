@@ -70,7 +70,7 @@ REPLENISHMENT_EXPORT_HEADER_COMMENTS = {
     ),
     "local_quantity": "本地库存 = 本地可用+采购在途+采购计划+本地质检",
     "export_annotations": "逐项列出本行实际触发的提醒；颜色、边框及触发条件详见最后的“颜色与标注说明”Sheet。标注不修改补货数量。",
-    "trial_replenishment_action": "上游建议与可执行补货量一致且大于0时直接补货。无采购建议或可执行量为0时暂缓补货。资料缺失或数量冲突时人工审核。",
+    "trial_replenishment_action": "上游建议与可执行量一致且大于0时，补货后可售超过120天标为人工审核，保留建议量。无建议或可执行量为0时暂缓补货。资料缺失或数量冲突时人工审核。",
     "final_sales_3d": (
         "黄色提醒包括：1. 当前3天销量集中；2. 最新完整销售日疑似单日爆单；"
         "3. 近30天内已确认爆单后恢复正常，但异常销量仍影响当前补货日销。"
@@ -421,8 +421,8 @@ def add_replenishment_export_legend(workbook: Workbook, *, include_trial: bool =
     entries = [
         ("浅紫底色／深紫文字", "新品期", "补货计划整行", "运营状态日快照中302新品期。按国家类别、店铺和MSKU匹配，商品数据列使用浅紫底色。", "在新品标记列筛选浅紫。状态日期见导出标注。预警色优先显示在导出标注列，跟卖边框仍可识别。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
         *([
-            ("浅绿底色", "直接补货", "新品补货处理", "上游建议与可执行补货量一致且大于0。", "建议日期与原因见导出标注。", REPLENISHMENT_TRIAL_ACTION_FILLS["直接补货"], None),
-            ("浅黄底色", "人工审核", "新品补货处理", "阶段或建议待核、快照数量冲突，或命中禁补店铺提示。", "复核后再处理。", REPLENISHMENT_TRIAL_ACTION_FILLS["人工审核"], None),
+            ("浅绿底色", "直接补货", "新品补货处理", "上游建议与可执行量一致且大于0，未触发人工审核。", "建议日期与原因见导出标注。", REPLENISHMENT_TRIAL_ACTION_FILLS["直接补货"], None),
+            ("浅黄底色", "人工审核", "新品补货处理", "新品补货后可售超过120天、资料缺失、数量冲突或命中禁补店铺提示。", "复核后再处理。", REPLENISHMENT_TRIAL_ACTION_FILLS["人工审核"], None),
             ("灰色底色", "暂缓补货", "新品补货处理", "无采购建议或没有可执行补货量。", "建议日期与原因见导出标注。", REPLENISHMENT_TRIAL_ACTION_FILLS["暂缓补货"], None),
         ] if include_trial else []),
         ("黄色底色", "销量异常，请复核", "补货计划整行。新品期行见导出标注。", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
@@ -522,7 +522,7 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             width = 24
         elif column["name"] in {"low_margin_review_note", "qualifying_country_metrics", "export_annotations"}:
             width = 55 if column["name"] != "export_annotations" else 42
-        elif column["name"] in {"new_product_mark", "trial_replenishment_action"}:
+        elif column["name"] in {"new_product_mark", "trial_replenishment_action", "trial_post_support_days"}:
             width = 24
         elif column["name"] in {"capacity_note", "capacity_quota_summary", "capacity_product_note", "capacity_match_basis"}:
             width = 70
@@ -557,6 +557,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
         trial_action = row.get("trial_replenishment_action")
         if trial_action == "直接补货" and disabled_store_row:
             trial_action = "人工审核"
+        if row.get("trial_review_note"):
+            annotations.append(row["trial_review_note"])
         if row.get("trial_advice_note"):
             annotations.append(f"采购建议：{row['trial_advice_note']}")
         if row.get("replenish_block_reason") == "清货名单，禁止补货":

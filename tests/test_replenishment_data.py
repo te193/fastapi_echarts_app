@@ -127,7 +127,9 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
         service.connect = MagicMock(return_value=FakeConnection([]))
         service._build_where = MagicMock(return_value=("cur_date = %(snapshot_date)s", {}))
         service._export_columns = MagicMock(
-            return_value=[{"name": "seller_sku_adj", "label": "MSKU"}]
+            return_value=[{"name": "seller_sku_adj", "label": "MSKU"},
+                          {"name": "trial_post_support_days", "label": "新品补货后可售天数"},
+                          {"name": "trial_fixed_replenish_qty", "label": "测款固定补货量"}]
         )
         service._export_items = MagicMock(
             return_value=[{"seller_sku_adj": "JC029b", "sales_spike_flag": 1}]
@@ -138,9 +140,11 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
         service._attach_new_product_export_marks.assert_called_once()
         self.assertIn("new_product_mark", [column["name"] for column in payload["columns"]])
         self.assertIn("operation_status", [column["name"] for column in payload["columns"]])
-        self.assertIn("trial_replenishment_action", [column["name"] for column in payload["columns"]])
-
+        names = [column["name"] for column in payload["columns"]]
+        self.assertEqual(names.index("trial_post_support_days"), names.index("trial_replenishment_action") + 1)
+        self.assertNotIn("trial_fixed_replenish_qty", names)
         selected_columns = service._export_items.call_args.args[5]
+        self.assertIn("trial_post_support_days", selected_columns)
         self.assertNotIn("sales_spike_flag", [column["name"] for column in payload["columns"]])
         self.assertIn("sales_spike_flag", selected_columns)
         self.assertEqual(1, payload["rows"][0]["sales_spike_flag"])

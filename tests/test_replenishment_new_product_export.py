@@ -173,3 +173,42 @@ def test_trial_action_colors_only_its_cell_and_keeps_advice_reason():
     assert [sheet[f"B{i}"].fill.fgColor.rgb[-6:] for i in (2, 3, 4)] == ["C6EFCE", "FFEB9C", "E7E6E6"]
     assert all(sheet[f"A{i}"].fill.fgColor.rgb == "FFEDE4F7" for i in (2, 3, 4))
     assert "已达标" in sheet["D2"].value and "观察中" in sheet["D3"].value
+
+
+@pytest.mark.parametrize("coverage,executable,action,color", [
+    (None, 100, "直接补货", "C6EFCE"),
+    (120, 100, "直接补货", "C6EFCE"),
+    (120.001, 100, "人工审核", "FFEB9C"),
+    (181.076923, 100, "人工审核", "FFEB9C"),
+    (181.076923, 0, "暂缓补货", "E7E6E6"),
+])
+def test_trial_coverage_review_on_export_keeps_fixed_quantity(coverage, executable, action, color):
+    from app.services.replenishment_trial_export import attach_trial_export_actions
+
+    service, _ = source_service(date(2026, 12, 21), [
+        dict(country_category="欧洲站", store="Shop", msku="A", stage_id=1, stage_name="首批试销",
+             prerequisite_met=1, recommended_purchase_qty=100, purchase_status="not_ordered", reason="达到试销条件")
+    ])
+    row = dict(country_category="欧洲站", seller_name_new="Shop", seller_sku_adj="A",
+               trial_fixed_replenish_qty=100, trial_post_support_days=coverage,
+               executable_replenish_qty=executable, replenish_qty=executable)
+    attach_trial_export_actions([row], date(2026, 12, 22), service.connect_source)
+    columns = [{"name": name, "label": name} for name in
+               ("trial_replenishment_action", "trial_post_support_days", "replenish_qty")]
+    sheet = load_workbook(BytesIO(main.build_replenishment_xlsx({"columns": columns, "rows": [row]}))).active
+    assert sheet["A2"].value == action
+    assert sheet["A2"].fill.fgColor.rgb[-6:] == color
+    assert sheet["B2"].value == (coverage if executable else None)
+    assert sheet["C2"].value == executable
+    assert ("超过 120 天" in sheet["D2"].value) == (action == "人工审核")
+    if action == "人工审核":
+        assert "达到试销条件" in sheet["D2"].value
+
+
+def test_trial_review_survives_unavailable_advice():
+    from app.services.replenishment_trial_export import attach_trial_export_actions
+
+    row = dict(trial_fixed_replenish_qty=100, trial_post_support_days=181, executable_replenish_qty=100)
+    attach_trial_export_actions([row], date(2026, 12, 22), MagicMock(side_effect=OSError()))
+    assert row["trial_replenishment_action"] == "人工审核"
+    assert "181" in row["trial_review_note"]

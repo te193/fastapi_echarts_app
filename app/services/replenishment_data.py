@@ -616,7 +616,13 @@ class ReplenishmentDataService:
             columns.insert(tag_index + 3, {"name": "trial_stage", "label": "新品阶段"})
             columns.insert(tag_index + 4, {"name": "trial_purchase_advice", "label": "上游建议采购量"})
             columns.insert(tag_index + 5, {"name": "trial_replenishment_action", "label": "新品补货处理"})
-            columns = [column for column in columns if column["name"] != "trial_fixed_replenish_qty"]
+            # Old snapshots can be exported before the next ETL adds the coverage column.
+            has_coverage = any(col["name"] == "trial_post_support_days" for col in columns)
+            columns = [col for col in columns if col["name"] not in
+                       {"trial_fixed_replenish_qty", "trial_post_support_days"}]
+            if has_coverage:
+                pos = next(i for i, col in enumerate(columns) if col["name"] == "trial_replenishment_action")
+                columns.insert(pos + 1, {"name": "trial_post_support_days", "label": "新品补货后可售天数"})
             columns.extend(dict(column) for column in CAPACITY_COLUMNS)
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
                     "clearance_rows": clearance_rows}

@@ -27,27 +27,38 @@ def attach_trial_export_actions(rows, selected_date, source_factory):
     for row in rows:
         key = _key(row.get("country_category"), row.get("seller_name_new"), row.get("seller_sku_adj"))
         record = advice.get(key)
+        qty = row.get("executable_replenish_qty")
+        if qty is None:
+            qty = row.get("replenish_qty") or 0
+        # Read the dated ETL decision, not today's stock or the old daily weights.
+        row.pop("trial_review_note", None)
+        post_days = row.get("trial_post_support_days")
+        if qty <= 0 and post_days is not None:
+            row["trial_post_support_days"] = None
+        review = qty > 0 and post_days is not None and post_days > 120
+        if review:
+            days = f"{post_days:.1f}" if round(post_days, 1) > 120 else str(post_days)
+            row["trial_review_note"] = f"补货后预计可售 {days} 天，超过 120 天，请人工复核后再采购"
         if not record:
-            if row.get("trial_fixed_replenish_qty") or row.get("new_product_mark") in ("新品期", "新品·测款扶持"):
+            if review or row.get("trial_fixed_replenish_qty") or row.get("new_product_mark") in ("新品期", "新品·测款扶持"):
                 row["trial_replenishment_action"] = "人工审核"
-                row["trial_advice_note"] = f"{biz_date} 新品采购建议待核"
+                row["trial_advice_note"] = f"{biz_date} 未取得匹配的新品采购建议"
             continue
 
         expected = fixed_trial_quantity(record)
         requested = record["recommended_purchase_qty"]
-        qty = row.get("executable_replenish_qty")
-        if qty is None:
-            qty = row.get("replenish_qty") or 0
         note = record["reason"] or "无采购建议"
         if record["stage_id"] not in (1, 2, 3) or (requested and not expected):
-            action, note = "人工审核", "新品阶段或采购建议待核"
+            action, note = "人工审核", "新品阶段缺失或采购建议与阶段不符"
         elif qty and qty != expected:
             action, note = "人工审核", "快照数量与上游建议不一致，需复核后再采购"
         elif qty > 0 and expected:
-            action = "直接补货"
+            action = "人工审核" if review else "直接补货"
         else:
             action = "暂缓补货"
             if expected:
-                note = "上游有建议，本次可执行补货量为0"
-        row.update(trial_stage=record["stage_name"] or "待核", trial_purchase_advice=requested,
+                note = row.get("replenish_block_reason") or "上游有建议，本次可执行补货量为0"
+                if row.get("trial_fixed_replenish_qty"):
+                    note = "固定建议未形成可执行量，请检查起订量或禁补限制"
+        row.update(trial_stage=record["stage_name"] or "未匹配阶段", trial_purchase_advice=requested,
                    trial_replenishment_action=action, trial_advice_note=f"{biz_date} {note}")

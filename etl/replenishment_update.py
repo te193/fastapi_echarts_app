@@ -465,6 +465,7 @@ create table if not exists etl_datasync_test.dashboard_pur_plan_replenish_data (
     final_profit_rate decimal(10,6) null,
     replenish_qty decimal(18,4) null,
     trial_fixed_replenish_qty smallint unsigned null comment '测款固定补货量',
+    trial_post_support_days decimal(18,6) null comment '新品补货后可售天数',
     replenish_box_qty decimal(18,4) null,
     replenish_cost decimal(18,4) null,
     supplier_moq decimal(18,4) null,
@@ -3514,6 +3515,7 @@ def ensure_replenishment_columns(cursor, schemas: SchemaConfig) -> None:
             ("follow_origin_link", "varchar(255) null", "followed_by_links"),
             ("replenish_block_reason", "varchar(64) null", "follow_origin_link"),
             ("trial_fixed_replenish_qty", "smallint unsigned null comment '测款固定补货量'", "replenish_qty"),
+            ("trial_post_support_days", "decimal(18,6) null comment '新品补货后可售天数'", "trial_fixed_replenish_qty"),
             ("asin_merge_flag", "tinyint not null default 0", "replenish_block_reason"),
             ("asin_merge_target", "varchar(255) null", "asin_merge_flag"),
             ("asin_merge_reason", "varchar(64) null", "asin_merge_target"),
@@ -3671,7 +3673,9 @@ def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, param
                 advance_rows = apply_campaign(conn, schemas, params['snapshot_date'], prepared=advance_context)
                 print(f"[success] advance_replenishment: affected_rows={advance_rows}")
             if step.name == "replenishment_result" and trial_advice:
-                trial_rows = apply_fixed_trial_quantities(conn, schemas, params["snapshot_date"], trial_advice)
+                trial_rows = apply_fixed_trial_quantities(
+                    conn, schemas, params["snapshot_date"], trial_advice, biz_date=params["biz_date"]
+                )
                 print(f"[success] trial_fixed_replenishment: affected_rows={trial_rows}")
             conn.commit()
         if step.name == "replenishment_result":
