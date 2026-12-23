@@ -77,8 +77,9 @@ def _read_labels(source, biz_date, keys):
                 raise ValueError(f"{biz_date} 重复销售角色 {link} {span}天")
             present.add(span)
             values = [row[f] for f in ("qty", "amount", "profit")]
-            totals = (tuple(Decimal(str(v)) for v in values)
-                      if all(v not in (None, "", "null") for v in values) else None)
+            # Single-link displays can still show recorded units without a margin.
+            # Group qualification requires all three metrics for every member.
+            totals = tuple(Decimal(str(v)) if v not in (None, "", "null") else None for v in values)
             tags[link][span] = (int(row["label_id"]), totals, row["tag_version"])
     missing = sorted(set(PERIODS) - present)
     if missing:
@@ -92,7 +93,7 @@ def _period_values(tags, links, merged):
     result = {}
     for span in PERIODS:
         metrics = [tags.get(link, {}).get(span) for link in links]
-        if all(entry and entry[1] is not None for entry in metrics):
+        if all(entry and entry[1] is not None and None not in entry[1] for entry in metrics):
             result[span] = tuple(sum(values) for values in zip(*(entry[1] for entry in metrics)))
     return result
 
@@ -210,7 +211,9 @@ def build_regular_decisions(conn, schemas, params, *, source_conn=None):
 
     decisions = []
     for obj, (links, output_links) in objects.items():
-        rule = evaluate(end, days.get(obj, {}), sites.get(obj, {}), tags[obj])
+        single_totals = ({span: record[1] for span, record in labels.get(links[0], {}).items()}
+                         if len(obj) != 2 else None)
+        rule = evaluate(end, days.get(obj, {}), sites.get(obj, {}), tags[obj], label_totals=single_totals)
         details = rule["regular_detail"]
         details["member_count"] = len(links)
         details["merged"] = len(obj) == 2

@@ -256,3 +256,49 @@ def test_all_time_windows_are_bounded_by_inclusive_business_date():
         days[outside] = (1000, 50000, -100000, True)
         sites["美国"][outside] = (1000, 1)
     assert evaluate(END, days, sites, {}) == result
+
+
+def test_single_link_label_is_authoritative_even_if_its_metrics_disagree_or_are_absent():
+    days, sites = sample()
+    tags = {90: 102, 180: 103, 365: 104}
+    base = evaluate(END, days, sites, tags)
+    with_evidence = evaluate(END, days, sites, tags, label_totals={
+        90: (Decimal("45"), Decimal("100"), Decimal("5")),
+        180: (100, 100, 15),
+    })
+    base_periods = base["regular_detail"].pop("periods")
+    enriched = with_evidence["regular_detail"].pop("periods")
+    assert with_evidence == base
+    assert enriched == {"90": {"tag": 102, "source": "整体标签", "passed": True,
+                               "qty": 45, "natural_daily": 0.5, "margin": 0.05}}
+    # No metrics on the label: never borrow from the complete daily table.
+    assert all(base_periods["90"][key] is None for key in ("qty", "natural_daily", "margin"))
+
+
+def test_fallback_metrics_require_an_entire_period_and_ignore_unrelated_tag_evidence():
+    days, sites = sample()
+    days[END - 364 * DAY] = (7, 400, 16, False)
+    tags = {90: 103}
+    info = evaluate(END, days, sites, tags, label_totals={180: (1, 50, 3)})["regular_detail"]
+    periods = info["periods"]
+    assert periods["180"] == {"source": "日表复算", "passed": True, "observed_days": 180,
+                               "qty": 360, "natural_daily": 2, "margin": 0.15}
+    assert periods["365"]["qty"] == 735
+    assert periods["365"]["natural_daily"] == pytest.approx(735 / 365)
+    assert periods["365"]["margin"] == pytest.approx((364 * 15 + 16) / (364 * 100 + 400))
+    del days[END - 364 * DAY]
+    incomplete = evaluate(END, days, sites, tags)["regular_detail"]["periods"]["365"]
+    assert incomplete == {"source": "日表复算", "passed": None, "observed_days": 364,
+                          "qty": None, "natural_daily": None, "margin": None}
+
+
+def test_partial_label_evidence_keeps_observed_zero_distinct_from_unknown():
+    tags = {90: 104, 180: 102, 365: 104}
+    periods = evaluate(END, {}, {}, tags, label_totals={
+        90: (0, 0, 0), 180: (270, None, 123), 365: (None, 20, 0)
+    })["regular_detail"]["periods"]
+    assert periods["90"]["qty"] == periods["90"]["natural_daily"] == 0
+    assert periods["90"]["margin"] is None
+    assert periods["180"]["natural_daily"] == 1.5 and periods["180"]["margin"] is None
+    assert periods["365"]["qty"] is periods["365"]["natural_daily"] is None
+    assert periods["365"]["margin"] == 0

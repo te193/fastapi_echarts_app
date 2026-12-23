@@ -1,4 +1,5 @@
 """Real source shapes and transaction guards for the regular replenishment ETL."""
+import json
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock
@@ -71,6 +72,45 @@ def test_label_evidence_is_exact_and_incomplete_sources_never_replace_snapshot()
         reg._read_labels(query(labels[:2])[0], END, {OLD})
     with pytest.raises(ValueError, match="重复销售角色"):
         reg._read_labels(query(labels + labels)[0], END, {OLD})
+
+
+def test_period_display_uses_the_same_snapshot_label_row_without_loading_daily_history():
+    conn, cursor = query([dict(dt_date=END - timedelta(days=i)) for i in range(365)])
+    cursor.fetchall.side_effect = [[link(NEW, False)], []]
+    source, label_cursor = query([
+        link(NEW, label_period=f"{span}d", label_id=104, tag_version="v1",
+             qty=str(span // 2), amount="600", profit=profit)
+        for span, profit in [(90, "24.3"), (180, "null"), (365, "36")]
+    ])
+    row, = reg.build_regular_decisions(conn, SCHEMAS, PARAMS, source_conn=source)
+    periods = json.loads(row["regular_detail"])["periods"]
+    assert row["regular_route"] is None
+    assert set(periods) == {"90", "180"}
+    assert periods["90"]["qty"] == 45 and periods["90"]["margin"] == pytest.approx(0.0405)
+    assert periods["180"]["natural_daily"] == 0.5 and periods["180"]["margin"] is None
+    label_cursor.execute.assert_called_once_with(reg.LABEL_SQL, (END,))
+    assert cursor.execute.call_count == 3
+    conn.commit.assert_not_called()
+    source.commit.assert_not_called()
+
+
+def test_merged_period_display_uses_summed_evidence_and_never_partially_counts_members(monkeypatch):
+    conn, cursor = query([dict(dt_date=END - timedelta(days=i)) for i in range(365)])
+    cursor.fetchall.side_effect = [[link(NEW)], [link(OLD), link(NEW)]]
+    rows = []
+    for span in reg.PERIODS:
+        rows.append(link(OLD, label_period=f"{span}d", label_id=101, tag_version="v1",
+                         qty="30", amount="100", profit="45"))
+        rows.append(link(NEW, label_period=f"{span}d", label_id=101, tag_version="v1",
+                         qty="36", amount="900", profit=None if span == 180 else "25"))
+    monkeypatch.setattr(reg, "_read_days", lambda *args, **kwargs: iter(()))
+    row, = reg.build_regular_decisions(conn, SCHEMAS, PARAMS, source_conn=query(rows)[0])
+    periods = json.loads(row["regular_detail"])["periods"]
+    assert set(periods) == {"90", "180"}
+    assert periods["90"] == {"source": "组员周期合计", "passed": False,
+                             "qty": 66, "natural_daily": pytest.approx(66 / 90), "margin": 0.07}
+    assert periods["180"] == {"source": "日表复算", "passed": None, "observed_days": 0,
+                              "qty": None, "natural_daily": None, "margin": None}
 
 
 def test_group_member_sales_add_but_calendar_day_and_site_rank_count_once(monkeypatch):

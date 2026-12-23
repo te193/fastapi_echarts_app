@@ -15,6 +15,7 @@ from typing import Mapping
 
 Number = int | Decimal
 Totals = tuple[Number, Number, Number]  # units, sales amount, order gross profit
+LabelTotals = Mapping[int, tuple[Number | None, Number | None, Number | None] | None]
 Days = Mapping[date, tuple[Number, Number, Number, bool | None]]
 Sites = Mapping[str, Mapping[date, tuple[Number, Number | None]]]
 Tags = Mapping[int, int | Totals]  # single link label or merged member totals
@@ -76,15 +77,28 @@ def _sales(days: Days, dates: tuple[date, ...]) -> tuple[Totals, int]:
     return (qty, amount, profit), count
 
 
-def _period(end: date, days: Days, tags: Tags, span: int) -> dict:
+def _period_metrics(span: int, totals: tuple | None) -> dict:
+    """Explain a gate using only its own evidence. Margin is a ratio, not a percent."""
+    qty, amount, profit = totals if totals is not None else (None, None, None)
+    return {
+        "qty": float(qty) if qty is not None else None,
+        "natural_daily": float(qty / span) if qty is not None else None,
+        "margin": float(profit / amount) if amount is not None and amount > 0 and profit is not None else None,
+    }
+
+
+def _period(end: date, days: Days, tags: Tags, span: int, label_totals: LabelTotals | None) -> dict:
     value = tags.get(span)
     if value in (101, 102, 103, 104):
-        return {"passed": value in (101, 102), "source": "整体标签", "tag": int(value)}
+        return {"passed": value in (101, 102), "source": "整体标签", "tag": int(value),
+                **_period_metrics(span, label_totals.get(span) if label_totals else None)}
     if isinstance(value, tuple) and None not in value:
-        return {"passed": _role(*value, span), "source": "组员周期合计"}
+        return {"passed": _role(*value, span), "source": "组员周期合计",
+                **_period_metrics(span, value)}
     totals, count = _sales(days, tuple(end - i * DAY for i in range(span)))
     return {"passed": _role(*totals, span) if count == span else None,
-            "source": "日表复算", "observed_days": count}
+            "source": "日表复算", "observed_days": count,
+            **_period_metrics(span, totals if count == span else None)}
 
 
 def _month_role(days: Days, dates: tuple[date, ...]) -> dict:
@@ -98,8 +112,8 @@ def _month_role(days: Days, dates: tuple[date, ...]) -> dict:
             "margin": float(totals[2] / totals[1]) if totals[1] > 0 else None}
 
 
-def _qualify(end: date, days: Days, tags: Tags) -> tuple[str | None, str, dict]:
-    periods = {"90": _period(end, days, tags, 90)}
+def _qualify(end: date, days: Days, tags: Tags, label_totals: LabelTotals | None = None) -> tuple[str | None, str, dict]:
+    periods = {"90": _period(end, days, tags, 90, label_totals)}
     detail = {"biz_date": end.isoformat(), "periods": periods, "recent_months": []}
     if periods["90"]["passed"] is None:
         return None, "缺近90天标签或组员周期合计，日表不足90天", detail
@@ -117,7 +131,7 @@ def _qualify(end: date, days: Days, tags: Tags) -> tuple[str | None, str, dict]:
         gate = "近90天未达标"
 
     for span in (180, 365):
-        period = periods[str(span)] = _period(end, days, tags, span)
+        period = periods[str(span)] = _period(end, days, tags, span, label_totals)
         if period["passed"] is None:
             return None, f"缺近{span}天标签或组员周期合计，日表不足{span}天", detail
         if not period["passed"]:
@@ -180,9 +194,10 @@ def _candidate(days: Days, dates: tuple[date, ...], ranks: Mapping) -> tuple[dic
     return record, None
 
 
-def evaluate(biz_date: date, days: Days, sites: Sites, tags: Tags) -> dict:
+def evaluate(biz_date: date, days: Days, sites: Sites, tags: Tags, *,
+             label_totals: LabelTotals | None = None) -> dict:
     """Return unrounded Decimal demand and a JSON-compatible explanation."""
-    route, reason, detail = _qualify(biz_date, days, tags)
+    route, reason, detail = _qualify(biz_date, days, tags, label_totals)
     result = {"daily_sales": None, "regular_route": route,
               "regular_reason": reason, "regular_detail": detail}
     if not route:

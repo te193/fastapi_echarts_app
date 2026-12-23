@@ -197,6 +197,7 @@
   };
   var elements = {};
   var meta = null;
+  var openMsku = query.get("detail") || "";
   var token = 0;
   var datePickerMonth = null;
   var countryDrawer = {
@@ -224,6 +225,7 @@
       "prevPageBtn", "nextPageBtn", "sortQtyBtn", "sortSupportBtn", "exportReplenishmentBtn",
       "countryDrawerMask", "countryDrawer", "countryDrawerTitle", "countryDrawerSubtitle", "countryDrawerCloseBtn",
       "countryPeriodTabs", "countrySummaryGrid", "countryMetricsWrap", "regularDetail",
+      "decisionTabs", "decisionView", "countriesView", "countryMetricsPanel", "decisionScroll", "decisionKicker",
       "flowDrawerMask", "flowDrawer", "flowDrawerTitle", "flowDrawerSubtitle", "flowDrawerCloseBtn",
       "flowSummaryGrid", "flowSankeyChart", "flowDetailWrap"
     ].forEach(function (id) {
@@ -338,6 +340,8 @@
       if (row) openCountryDrawer(row);
     });
     elements.countryDrawerCloseBtn.addEventListener("click", closeCountryDrawer);
+    elements.decisionView.addEventListener("click", function () { showDetailPanel(true); });
+    elements.countriesView.addEventListener("click", function () { showDetailPanel(false); });
     elements.countryDrawerMask.addEventListener("click", closeCountryDrawer);
     elements.flowDrawerCloseBtn.addEventListener("click", closeFlowDrawer);
     elements.flowDrawerMask.addEventListener("click", closeFlowDrawer);
@@ -401,6 +405,11 @@
       renderTabs(payload);
       renderTable(payload);
       renderPagination(payload);
+      if (openMsku) {
+        var matches = (payload.items || []).filter(function (row) { return row.msku === openMsku; });
+        if (matches.length === 1) openCountryDrawer(matches[0]);
+        openMsku = "";
+      }
     }).catch(function (error) {
       if (current !== token) return;
       console.error(error);
@@ -1026,6 +1035,8 @@
         { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: '总库存可支撑天数', field: 'support_days', colId: 'total_support_days', width: 174, sortable: false, type: 'numericColumn', headerTooltip: '总库存可支撑天数＝采购库存池÷补货日销。包含FBA可用、FBA在途、本地库存池、海外仓可用及海外仓在途。历史快照按当时已采集范围展示。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
+        { headerName: '补货路径', field: 'regular_route', width: 158, hide: !regular, sortable: false,
+          headerTooltip: '点击路径，查看本次补货的选月、日销和数量依据', cellRenderer: renderDecisionLink },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
         { headerName: "库容预警", field: "capacity_status_label", width: 240, sortable: false, tooltipField: "capacity_tooltip", tooltipComponent: CapacityTooltip, headerTooltip: "自动匹配商品仓储类型，比较本行和店铺同类型的全量补货体积与剩余库容。悬停查看体积、剩余及超出量；只预警，不改补货数量。", cellRenderer: renderDashCell },
@@ -1033,12 +1044,6 @@
         { headerName: text.listingTags, field: "listing_tags", width: 190, minWidth: 150, maxWidth: 260, sort: colSort("listing_tags"), tooltipField: "listing_tags", cellClass: "ag-truncate-column listing-tags-column", cellRenderer: renderDashCell },
         { headerName: text.productTags, field: "product_tags", width: 190, minWidth: 150, maxWidth: 260, sortable: false, tooltipField: "product_tags", headerTooltip: "本地产品当前标签，历史补货结果也展示当前标签", cellClass: "ag-truncate-column listing-tags-column", cellRenderer: renderDashCell },
         numberColumn(text.dailySales, "daily_sales", 120, 2),
-        { headerName: '常规补货路径', field: 'regular_route', width: 154, hide: !regular, sortable: false, tooltipField: 'regular_rule_version',
-          cellRenderer: function (params) {
-            if (params.value === 'C') return 'C · 近期稳定';
-            if (params.value === 'B') return 'B · 历史优秀';
-            return params.data.regular_rule_version ? '未入选' : '—';
-          } },
         { headerName: '常规补货判定说明', field: 'regular_reason', width: 258, hide: !regular, sortable: false, tooltipField: 'regular_reason', cellClass: 'ag-truncate-column', cellRenderer: renderDashCell },
         { headerName: '销售状态', field: 'sales_status', width: 146, hide: !regular, sortable: false,
           cellRenderer: function (params) {
@@ -1145,60 +1150,34 @@
     }).join("|");
   }
 
-  function renderRegularDetail(row) {
-    var area = elements.regularDetail;
-    area.hidden = !row.regular_rule_version;
-    area.textContent = "";
-    if (area.hidden) return;
-    var d = row.regular_detail || {};
-    var lines = [];
-    var roles = {101: "明星", 102: "潜力", 103: "瘦狗", 104: "问题"};
-    function line(label, parts) {
-      var value = parts.filter(Boolean).join(" · ");
-      if (value) lines.push("<dt>" + label + "</dt><dd>" + app.escapeHtml(value) + "</dd>");
+  function renderDecisionLink(params) {
+    var row = params.data;
+    if (!row || (!row.regular_rule_version && !(row.trial_fixed_replenish_qty > 0))) return "—";
+    var route = row.regular_route;
+    var unknown = !route && window.replenishmentDecision.lacksEvidence(row.regular_detail);
+    var label = route === "B" ? "B · 历史优秀" : route === "C" ? "C · 近期稳定"
+      : row.trial_fixed_replenish_qty > 0 ? "302 · 试销" : unknown ? "缺判断依据" : "未入选";
+    var tone = route === "B" ? "rd-b" : route === "C" ? "rd-c" : "";
+    return '<button type="button" class="rd-link ' + tone + '" data-country-detail="1" data-row-key="' +
+      app.escapeHtml(countryRowKey(row)) + '" aria-label="' + app.escapeHtml(row.msku + " " + label + "，查看补货依据") +
+      '">' + label + '<span aria-hidden="true"> ↗</span></button>';
+  }
+
+  function showDetailPanel(decision) {
+    elements.decisionView.setAttribute("aria-pressed", String(decision));
+    elements.countriesView.setAttribute("aria-pressed", String(!decision));
+    elements.regularDetail.hidden = !decision;
+    elements.countryMetricsPanel.hidden = decision;
+    elements.decisionScroll.scrollTop = 0;
+    if (!decision && !countryDrawer.loaded) {
+      countryDrawer.loaded = true;
+      fetchCountryMetrics();
     }
-    function result(info) {
-      if (info.passed == null) return "记录不足";
-      return info.passed ? "达标" : "未达标";
-    }
-    function rate(value) {
-      return typeof value === "number" ? formatNumber(value, 4) + " 件/天" : "";
-    }
-    var object = d.merged ? "跟卖合并组" : d.merged === false ? "单链接" : "";
-    if (d.merged && d.member_count) object += "（" + d.member_count + " 条链接）";
-    line("计算对象", [object, d.merged && row.asin_merge_target && "承接到 " + row.asin_merge_target,
-      d.biz_date && "销售截至 " + d.biz_date]);
-    line("销售角色", Object.keys(d.periods || {}).map(function (span) {
-      var period = d.periods[span];
-      var source = period.source || "";
-      if (period.observed_days != null) source += " " + period.observed_days + " 天";
-      return span + " 天 " + (roles[period.tag] || result(period)) + (source ? "（" + source + "）" : "");
-    }));
-    line("逐月复核", (d.recent_months || []).map(function (m) {
-      var coverage = m.days && m.observed_days < m.days ? "（已报 " + m.observed_days + "/" + m.days + " 天）" : "";
-      return m.month + " " + result(m) + coverage;
-    }));
-    line("路径判断", [row.regular_route && "路径 " + row.regular_route, d.entry_reason,
-      d.main_site && "主站 " + d.main_site, d.qualified_months != null && d.qualified_months + " 个合格月"]);
-    line("入选月日销", (d.selected_months || []).map(function (m) {
-      return m.month + " " + rate(m.daily);
-    }));
-    line("历史均值", [rate(d.history_daily)]);
-    line("平滑区间", (d.smooth_window || []).map(function (span) { return span.join(" 至 "); }));
-    line("平滑日销", [d.smooth_live_days != null && "有货 " + d.smooth_live_days + " 天",
-      d.smooth_missing_days != null && "缺记录 " + d.smooth_missing_days + " 天",
-      d.smooth_daily != null && d.smooth_live_days < 45 && "有货不足 45 天，按 45 天平滑",
-      d.smooth_daily != null && d.smooth_qty != null && d.smooth_live_days != null ?
-        formatNumber(d.smooth_qty) + " 件 ÷ " + Math.max(45, d.smooth_live_days) + " 天 = " + rate(d.smooth_daily)
-        : rate(d.smooth_daily)]);
-    line("计算结果", [row.regular_reason || d.rule,
-      d.take_min && d.down != null ? (d.down ? "采用较低的平滑日销" : "取小后保留历史均值") :
-        d.take_min === false && "不取小"]);
-    var title = ["常规补货依据", rate(row.daily_sales)].filter(Boolean).join("　");
-    area.innerHTML = "<strong>" + app.escapeHtml(title) + "</strong><dl>" + lines.join("") + "</dl>";
   }
 
   function openCountryDrawer(row) {
+    countryDrawer.previousFocus = document.activeElement;
+    countryDrawer.loaded = false;
     countryDrawer.open = true;
     countryDrawer.row = row;
     countryDrawer.period_days = 30;
@@ -1209,8 +1188,13 @@
     elements.countryDrawer.setAttribute("aria-hidden", "false");
     elements.countryDrawerTitle.textContent = [row.msku || "-", row.store || "-", row.country || "-"].join(" / ");
     elements.countryDrawerSubtitle.textContent = (row.sku || "") + (row.level ? (" · " + row.level) : "");
-    renderRegularDetail(row);
-    fetchCountryMetrics();
+    var decision = !!(row.regular_rule_version || row.trial_fixed_replenish_qty > 0);
+    elements.decisionKicker.textContent = decision ? "商品补货明细" : "国家明细";
+    elements.decisionTabs.hidden = !decision;
+    elements.regularDetail.replaceChildren();
+    if (decision) window.replenishmentDecision.render(elements.regularDetail, row);
+    showDetailPanel(decision);
+    elements.countryDrawerCloseBtn.focus({preventScroll: true});
   }
 
   function closeCountryDrawer() {
@@ -1220,11 +1204,17 @@
     elements.countryDrawer.hidden = true;
     elements.countryDrawerMask.hidden = true;
     elements.countryDrawer.setAttribute("aria-hidden", "true");
+    if (countryDrawer.previousFocus && countryDrawer.previousFocus.isConnected) {
+      countryDrawer.previousFocus.focus({preventScroll: true});
+    }
+    countryDrawer.previousFocus = null;
   }
 
   function fetchCountryMetrics() {
     var row = countryDrawer.row;
     if (!row) return;
+    var request = countryDrawer.request = (countryDrawer.request || 0) + 1;
+    elements.countrySummaryGrid.replaceChildren();
     renderCountryPeriodTabs();
     elements.countryMetricsWrap.innerHTML = '<div class="empty-state compact">' + text.loading + '</div>';
     app.apiGet("/api/replenishment/country-metrics", {
@@ -1236,10 +1226,12 @@
       sort_field: countryDrawer.sort_field,
       sort_dir: countryDrawer.sort_dir
     }).then(function (payload) {
-      if (!countryDrawer.row || countryDrawer.row.msku !== row.msku) return;
+      if (countryDrawer.row !== row || request !== countryDrawer.request) return;
       renderCountrySummary(payload);
       renderCountryMetricsTable(payload);
     }).catch(function (error) {
+      if (countryDrawer.row !== row || request !== countryDrawer.request) return;
+      countryDrawer.loaded = false;
       console.error(error);
       elements.countryMetricsWrap.innerHTML = '<div class="empty-state compact">' + text.loadFailed + '</div>';
     });

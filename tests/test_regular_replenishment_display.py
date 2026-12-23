@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.services.replenishment_data import ReplenishmentDataService
+from app.services.replenishment_data import DECISION_COLUMNS, ReplenishmentDataService
 
 
 DAY = date(2026, 12, 22)
@@ -39,6 +39,7 @@ class Snapshot:
         """.split()
         if regular:
             fields += ["regular_route", "regular_rule_version", "regular_reason", "regular_detail"]
+            fields.extend(DECISION_COLUMNS)
         db.execute(f"create table snapshot ({','.join(fields)})")
 
     def add(self, sku, qty=0, **overrides):
@@ -91,6 +92,7 @@ def read_rows(service, conn, *, regular=True, level="all"):
                                            regular_fields=regular)
     if regular:
         params["regular_detail_available"] = True
+        params["decision_columns"] = DECISION_COLUMNS
     items, total = service._items(conn, filters, params, "", "", 1, 20)
     columns = ["seller_sku_adj", "daily_avg_sales", "replenish_qty", "replenish_box_qty", "replenish_cost"]
     if regular:
@@ -180,6 +182,8 @@ def test_legacy_export_retains_its_below_moq_values_on_either_schema(service, up
         items, export, summary = read_rows(service, conn, regular=upgraded)
         assert items["legacy"]["replenish_qty"] == export["legacy"]["replenish_qty"] == 25
         assert summary["replenish_qty"] == 0
+        assert items["legacy"]["decision_stock_qty"] is None
+        assert items["legacy"]["trial_fixed_replenish_qty"] is None
 
 
 def test_schema_check_never_requests_missing_columns_or_exports_raw_trace(service):
@@ -199,6 +203,9 @@ def test_schema_check_never_requests_missing_columns_or_exports_raw_trace(servic
     cursor.fetchall.return_value = [{"column_name": k} for k in names]
     cursor.fetchone.return_value = None
     assert not service._regular_snapshot_columns(conn, DAY)
+    cursor.fetchall.return_value = [{"column_name": "trial_fixed_replenish_qty"}]
+    assert service._regular_snapshot_columns(conn, DAY) == {"trial_fixed_replenish_qty"}
+    cursor.fetchall.return_value = [{"column_name": k} for k in names]
     service.database = "example"
     columns = {c["name"]: c["label"] for c in service._export_columns(conn)}
     assert "regular_detail" not in columns
@@ -206,7 +213,7 @@ def test_schema_check_never_requests_missing_columns_or_exports_raw_trace(servic
     assert columns["regular_reason"] == "常规补货判定说明"
 
 
-def test_drawer_exposes_only_selected_months_without_leaking_raw_trace_or_non_regular_details(service):
+def test_drawer_keeps_selected_months_without_leaking_raw_trace_or_non_regular_details(service):
     trace = json.dumps({
         "merged": True, "member_count": 2, "biz_date": "2026-12-21",
         "periods": {"90": {"tag": 101, "passed": True, "source": "整体标签", "other": "skip"}},
@@ -235,6 +242,66 @@ def test_drawer_exposes_only_selected_months_without_leaking_raw_trace_or_non_re
         assert items["trial"]["regular_detail"] is items["broken"]["regular_detail"] is None
         assert items["broken"]["regular_reason"] == "缺销售记录"
         assert "smooth_daily" not in items["bad_fields"]["regular_detail"]
+
+
+def test_drawer_exposes_all_candidate_months_and_future_period_inputs_with_explicit_whitelist(service):
+    candidate = dict(month="2026-07", qty=42, natural_daily=1.3548, margin=0.243, passed=True,
+                     days=31, observed_days=31, live_days=30, stock_observed_days=30, rank_days=29,
+                     rank_median=12.5, trim_each=1, retained_days=28, retained_qty=35, daily=1.25, reason="合格")
+    rejected = dict(month="2026-08", observed_days=0, qty=0, live_days=0, reason="无销售记录")
+    recent = dict(month="2026-11", days=30, observed_days=29, qty=45, natural_daily=1.5, margin=0.2, passed=True)
+    period = dict(passed=False, source="组员周期合计", qty=50, natural_daily=0.5556, margin=-0.08)
+    data = dict(months=[dict(candidate, secret="omit"), dict(rejected, margin={}, daily="oops"), None, {"month": "bad"}],
+                selected_months=["2026-07"], recent_months=[dict(recent, daily=17.3)],
+                partial_months=["2026-11", 7, "bad"], periods={"90": period, "120": period},
+                smooth_observed_days=81, continuous=True, declining=False)
+    with sqlite3.connect(":memory:") as db:
+        conn = Snapshot(db, regular=True)
+        conn.add("A", regular_rule_version=VERSION, regular_detail=json.dumps(data))
+        items, _, _ = read_rows(service, conn)
+        detail = items["A"]["regular_detail"]
+        assert detail["months"] == [candidate, rejected]
+        assert detail["selected_months"] == [{"month": "2026-07", "daily": 1.25}]
+        assert detail["recent_months"] == [recent]
+        assert detail["periods"] == {"90": period}
+        assert detail["smooth_observed_days"] == 81 and detail["partial_months"] == ["2026-11"]
+        assert detail["continuous"] is True and detail["declining"] is False
+
+
+def test_decision_inputs_keep_stock_and_raw_gap_separate_from_the_executable_quantity(service):
+    with sqlite3.connect(":memory:") as db:
+        conn = Snapshot(db, regular=True)
+        merged = dict(asin_merge_flag=1, regular_rule_version=VERSION, regular_route="B",
+                      support_inventory_qty=7, group_fulfillable_quantity=63,
+                      arrival_inventory_qty=225, lead_time_demand_qty=25, lead_time_lost_sales_qty=0)
+        conn.add("enough", **merged, regular_detail='{"decision_stock_qty":250.0001,"merged":true}',
+                 max_cg_price=12.7891, max_cg_transport_costs=3.0546, max_cg_box_pcs=20,
+                 base_replenish_need_qty=5, lead_adjusted_replenish_need_qty=30, replenish_need_qty=0,
+                 support_replenish_level_sort=4, support_replenish_level="库存充足")
+        conn.add("non_target", **merged, support_replenish_level_sort=11, support_replenish_level="非承接链接")
+        conn.add("shortage", **(merged | dict(arrival_inventory_qty=0, lead_time_lost_sales_qty=19.125)))
+        conn.add("missing", **(merged | dict(lead_time_lost_sales_qty=None)))
+        conn.add("zero", **merged, regular_detail='{"decision_stock_qty":0}')
+        conn.add("origin", asin_merge_flag=0, regular_rule_version=VERSION, support_inventory_qty=7,
+                 asin_merge_reason="跟卖不补货回退原链接", max_cg_transport_costs=None)
+        conn.add("trial", 500, trial_fixed_replenish_qty=500, trial_post_support_days=128.9457)
+        items, _, _ = read_rows(service, conn)
+        target = items["enough"]
+        assert target["max_cg_price"] == 12.7891 and target["max_cg_transport_costs"] == 3.0546
+        assert target["max_cg_box_pcs"] == 20 and target["group_fulfillable_quantity"] == 63
+        assert target["decision_stock_qty"] == target["group_support_inventory_qty"] == 250.0001
+        assert target["support_inventory_qty"] == 7 and target["decision_stock_source"] == "snapshot"
+        assert target["need_qty"] == target["replenish_qty"] == 0
+        assert target["lead_adjusted_replenish_need_qty"] == 30 and target["base_replenish_need_qty"] == 5
+        assert items["non_target"]["replenish_qty"] == 0
+        assert items["non_target"]["decision_stock_qty"] == 250
+        assert items["non_target"]["decision_stock_source"] == "arrival_balance"
+        assert items["shortage"]["decision_stock_qty"] == 5.875
+        assert items["missing"]["decision_stock_qty"] is items["missing"]["decision_stock_source"] is None
+        assert items["zero"]["decision_stock_qty"] == 0
+        assert items["origin"]["decision_stock_qty"] == 7 and items["origin"]["decision_stock_source"] == "link"
+        assert items["origin"]["group_support_inventory_qty"] is items["origin"]["max_cg_transport_costs"] is None
+        assert items["trial"]["trial_fixed_replenish_qty"] == 500 and items["trial"]["trial_post_support_days"] == 128.9457
 
 
 def test_stale_history_restore_does_not_add_a_box_to_regular_results(service):

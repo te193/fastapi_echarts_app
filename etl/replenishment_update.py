@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import json
 import os
 import re
 import sys
@@ -3889,7 +3890,12 @@ def _regular_stage_row(row, decision, snapshot_date):
         if row.get("max_cg_transport_costs") is None:
             notes.append("缺头程费")
     reason = "，".join([*notes, decision["regular_reason"]])[:128]
+    # A merged group's total can include non-displayed links. Save the actual
+    # input instead of reconstructing it from the receiving store's stock.
+    detail = json.loads(decision["regular_detail"])
+    detail["decision_stock_qty"] = float(stock)
     return dict(decision, cur_date=snapshot_date, daily_sales=daily, stock=stock,
+                regular_detail=json.dumps(detail, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
                 cover_days=cover, arrival_days=arrival_days, arrival_qty=arrival,
                 lead_qty=lead_qty, base_qty=base, need_qty=need, lost_qty=lost, short_days=short,
                 level_sort=level, qty=qty, boxes=boxes, merge_reason=merge_reason, regular_reason=reason)

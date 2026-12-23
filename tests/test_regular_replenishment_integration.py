@@ -1,4 +1,5 @@
 """Offline contracts for the regular path. No database credentials are required."""
+import json
 import sys
 from datetime import date
 from decimal import Decimal
@@ -140,6 +141,8 @@ def test_all_rows_are_staged_in_configured_schema_without_intermediate_commits()
     insert, data = cursor.executemany.call_args.args
     assert "isolated_regular.dashboard_replenishment_regular_stage" in insert
     assert [r["qty"] for r in data] == [240, 0]
+    for record in data:
+        assert json.loads(record["regular_detail"]) == {"smooth_live_days": 89, "decision_stock_qty": 277}
     assert all(set(update._REGULAR_STAGE_FIELDS) <= r.keys() for r in data)
     conn.commit.assert_not_called()
 

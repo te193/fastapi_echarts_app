@@ -55,6 +55,10 @@ REPLENISHMENT_PASSIVE_LEVELS = {LEVEL_SUFFICIENT, LEVEL_ZERO_SALES, '可售紧�
 REGULAR_LEVELS = ("未取得日销", "非承接链接", "禁补店铺", "无可承接补货店铺")
 REPLENISHMENT_PASSIVE_LEVELS.update(REGULAR_LEVELS)
 REGULAR_COLUMNS = {"regular_route", "regular_reason", "regular_rule_version"}
+DECISION_COLUMNS = (
+    "base_replenish_need_qty", "lead_adjusted_replenish_need_qty", "lead_time_lost_sales_qty",
+    "group_fulfillable_quantity", "trial_fixed_replenish_qty", "trial_post_support_days",
+)
 REGULAR_PATHS = {
     "路径 C · 近期稳定": "regular_route = 'C'",
     "路径 B · 历史优秀": "regular_route = 'B'",
@@ -326,38 +330,69 @@ def _regular_detail(raw: Any) -> dict[str, Any] | None:
         return None
 
     def fields(record, names):
-        return {key: value for key in names if (value := record.get(key)) is not None
-                and (isinstance(value, (str, bool, int)) or isinstance(value, float) and math.isfinite(value))}
+        values = {}
+        for key in names:
+            value = record.get(key)
+            if key in {"biz_date", "month", "source", "reason", "rule", "entry_reason", "main_site"}:
+                if isinstance(value, str):
+                    values[key] = value
+            elif key in {"merged", "passed", "continuous", "declining", "take_min", "down"}:
+                if isinstance(value, bool):
+                    values[key] = value
+            elif type(value) is int or (isinstance(value, float) and math.isfinite(value)):
+                values[key] = value
+        return values
 
     def entries(key):
         value = data.get(key)
         return value if isinstance(value, list) else []
 
+    def month_key(value):
+        return isinstance(value, str) and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", value)
+
     detail = fields(data, (
         "biz_date", "member_count", "merged", "entry_reason", "main_site", "qualified_months",
         "history_daily", "rule", "take_min", "down", "smooth_live_days", "smooth_missing_days",
-        "smooth_qty", "smooth_daily",
+        "smooth_qty", "smooth_daily", "smooth_observed_days", "continuous", "declining", "decision_stock_qty",
     ))
+    role_fields = ("passed", "observed_days", "qty", "natural_daily", "margin")
     periods = data.get("periods")
     if isinstance(periods, dict):
         detail["periods"] = {
-            span: fields(periods[span], ("passed", "source", "tag", "observed_days"))
+            span: fields(periods[span], (*role_fields, "source", "tag"))
             for span in ("90", "180", "365") if isinstance(periods.get(span), dict)
         }
-    detail["recent_months"] = [
-        fields(month, ("month", "passed", "days", "observed_days"))
-        for month in entries("recent_months") if isinstance(month, dict) and isinstance(month.get("month"), str)
-    ]
-    selected = {month for month in entries("selected_months") if isinstance(month, str)}
+    detail["partial_months"] = [m for m in entries("partial_months") if month_key(m)]
+    month_fields = (*role_fields, "month", "days")
+    candidate_fields = (*month_fields, "live_days", "stock_observed_days", "rank_days", "rank_median",
+                        "trim_each", "retained_days", "retained_qty", "daily", "reason")
+    for key, names in (("recent_months", month_fields), ("months", candidate_fields)):
+        detail[key] = [fields(m, names) for m in entries(key) if isinstance(m, dict) and month_key(m.get("month"))]
+    selected = {month for month in entries("selected_months") if month_key(month)}
     detail["selected_months"] = [
-        fields(month, ("month", "daily")) for month in entries("months")
-        if isinstance(month, dict) and isinstance(month.get("month"), str) and month["month"] in selected
+        fields(m, ("month", "daily")) for m in detail["months"] if m["month"] in selected
     ]
     detail["smooth_window"] = [
         span for span in entries("smooth_window")
         if isinstance(span, list) and len(span) == 2 and all(isinstance(d, str) for d in span)
     ]
     return detail
+
+
+def _decision_stock(row, detail):
+    """Use the ETL inventory, not the sum of visible (possibly filtered) links."""
+    if detail and detail.get("decision_stock_qty") is not None:
+        return detail["decision_stock_qty"], "snapshot"
+    if row.get("asin_merge_flag") != 1:
+        stock = row.get("support_inventory_qty")
+        return (float(stock), "link") if stock is not None else (None, None)
+    # Earlier group snapshots save only the balance after the lead time,
+    # the demand during that time and unmet demand, all to four decimals.
+    arrival, demand, lost = (row.get(key) for key in
+                             ("arrival_inventory_qty", "lead_time_demand_qty", "lead_time_lost_sales_qty"))
+    if None in (arrival, demand, lost) or min(arrival, demand, lost) < 0 or (arrival and lost) or lost > demand:
+        return None, None
+    return round(float(arrival + demand - lost), 4), "arrival_balance"
 
 
 def to_int(value: Any) -> int:
@@ -419,18 +454,20 @@ class ReplenishmentDataService:
     @staticmethod
     def _regular_snapshot_columns(conn, selected_date):
         # Older databases may not have the columns yet. Check before selecting them.
+        names = sorted(REGULAR_COLUMNS | {"regular_detail"} | set(DECISION_COLUMNS))
+        allowed = ", ".join(f"'{name}'" for name in names)
         with conn.cursor() as cursor:
-            cursor.execute("""
+            cursor.execute(f"""
                 select column_name as column_name from information_schema.columns
                 where table_schema = database() and table_name = 'dashboard_pur_plan_replenish_data'
-                  and column_name in ('regular_route', 'regular_reason', 'regular_rule_version', 'regular_detail')
+                  and column_name in ({allowed})
             """)
             columns = frozenset(row["column_name"] for row in cursor.fetchall())
             if not REGULAR_COLUMNS.issubset(columns):
-                return frozenset()
+                return columns.intersection(DECISION_COLUMNS)
             cursor.execute("""select 1 from dashboard_pur_plan_replenish_data
                 where cur_date = %s and regular_rule_version is not null limit 1""", (selected_date,))
-            return columns if cursor.fetchone() else frozenset()
+            return columns if cursor.fetchone() else columns.intersection(DECISION_COLUMNS)
 
     def _data_revision(self, conn, selected_date):
         """Check both dates and country metrics before reusing local query results."""
@@ -522,7 +559,7 @@ class ReplenishmentDataService:
             revision = self._data_revision(conn, selected_date) if hasattr(self, "_query_cache") else ()
             regular_columns = self._cached(("regular", revision, selected_date),
                                            lambda: self._regular_snapshot_columns(conn, selected_date))
-            regular = bool(regular_columns)
+            regular = REGULAR_COLUMNS.issubset(regular_columns)
             filters, params = self._build_where(
                 selected_date,
                 level,
@@ -536,6 +573,7 @@ class ReplenishmentDataService:
             )
             if "regular_detail" in regular_columns:
                 params["regular_detail_available"] = True
+            params["decision_columns"] = tuple(name for name in DECISION_COLUMNS if name in regular_columns)
             scope = (revision, selected_date, filters, tuple(sorted(params.items())), safe_category_period_days)
             summary = self._cached(("summary", scope), lambda: self._summary(conn, filters, params))
             level_summary = self._cached(("levels", scope), lambda: self._level_summary(conn, filters, params, period_metrics["category_expr"]))
@@ -2162,6 +2200,8 @@ class ReplenishmentDataService:
                               if regular_fields else "")
         if params.get("regular_detail_available"):
             regular_projection += " r.regular_detail,"
+        regular_projection += "".join(f" r.{name}," for name in DECISION_COLUMNS
+                                      if name in params.get("decision_columns", ()))
         amounts = self._snapshot_amounts(regular_fields, detail=True)
         display_level_expr = self._display_level_expr()
         display_level_sort_expr = self._display_level_sort_expr()
@@ -2240,6 +2280,7 @@ class ReplenishmentDataService:
                     seller_sku_adj,
                     max_sku,
                     daily_avg_sales,
+                    max_cg_price, max_cg_transport_costs, max_cg_box_pcs,
                     {regular_projection}
                     {display_product_daily_sales_expr} as category_daily_sales_30d,
                     {period_metrics["margin_col"]} as pprofit_ratio_30d,
@@ -2592,6 +2633,8 @@ class ReplenishmentDataService:
         }
 
     def _serialize_item(self, row: dict[str, Any]) -> dict[str, Any]:
+        detail = _regular_detail(row.get("regular_detail")) if row.get("regular_rule_version") else None
+        decision_stock, stock_source = _decision_stock(row, detail)
         return {
             "cur_date": format_day(row.get("cur_date")),
             "level": row.get("support_replenish_level"),
@@ -2604,7 +2647,12 @@ class ReplenishmentDataService:
             "regular_route": row.get("regular_route"),
             "regular_reason": row.get("regular_reason"),
             "regular_rule_version": row.get("regular_rule_version"),
-            "regular_detail": _regular_detail(row.get("regular_detail")) if row.get("regular_rule_version") else None,
+            "regular_detail": detail,
+            **{key: float(row[key]) if row.get(key) is not None else None
+               for key in (*DECISION_COLUMNS, "max_cg_price", "max_cg_transport_costs", "max_cg_box_pcs")},
+            "decision_stock_qty": decision_stock,
+            "decision_stock_source": stock_source,
+            "group_support_inventory_qty": decision_stock if row.get("asin_merge_flag") == 1 else None,
             "sales_status": row.get("sales_status"),
             "category_daily_sales_30d": round(to_float(row["category_daily_sales_30d"]), 4) if row.get("category_daily_sales_30d") is not None else None,
             "profit_rate_30d": round(to_float(row["pprofit_ratio_30d"]), 6) if row.get("pprofit_ratio_30d") is not None else None,

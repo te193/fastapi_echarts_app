@@ -2,6 +2,7 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_layer_trial.css') }}?v=20261111a">
+<link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_decision.css') }}?v=20261223a">
 <style>
   #regularSummary:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin:0 0 16px; }
   #regularSummary .segmented-tabs { display:flex; flex-wrap:wrap; margin:0; border-radius:14px; }
@@ -9,11 +10,6 @@
   #regularSummary small { flex-basis:100%; color:var(--muted); }
   #regularSummary .regular-warning { color:#974600; }
   #regularSummary button:hover:not(.active) { background:#fff; color:var(--ink); }
-  #regularDetail { padding:14px 16px; border:1px solid #bce1da; border-radius:12px; background:#f6fcfa; color:#22444c; font-size:13px; }
-  #regularDetail strong { color:#006960; font-size:15px; }
-  #regularDetail dl { display:grid; grid-template-columns:auto 1fr; gap:5px 16px; margin:10px 0 0; line-height:1.55; }
-  #regularDetail dt { color:#52667a; }
-  #regularDetail dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
   #levelTabs { flex-wrap:wrap; border-radius:16px; }
 </style>
 {% endblock %}
@@ -238,21 +234,27 @@
 </aside>
 
 <div id="countryDrawerMask" class="drawer-mask" hidden></div>
-<aside id="countryDrawer" class="detail-drawer replenishment-country-drawer" aria-hidden="true" hidden>
+<aside id="countryDrawer" class="detail-drawer replenishment-country-drawer" role="dialog" aria-modal="true" aria-labelledby="countryDrawerTitle" aria-hidden="true" hidden>
   <div class="drawer-head">
     <div>
-      <p class="section-kicker">&#22269;&#23478;&#26126;&#32454;</p>
+      <p class="section-kicker" id="decisionKicker">商品补货明细</p>
       <h2 id="countryDrawerTitle">--</h2>
       <p id="countryDrawerSubtitle" class="drawer-subtitle"></p>
     </div>
     <button id="countryDrawerCloseBtn" class="ghost-button" type="button">&#20851;&#38381;</button>
   </div>
-  <div class="drawer-content">
-    <section id="regularDetail" aria-label="常规补货依据" hidden></section>
-    <div class="country-drawer-note">下方国家明细仅用于查看经营表现。切换查看周期不会改变补货日销、层级或数量。</div>
+  <div class="rd-tabs" id="decisionTabs" role="group" aria-label="查看明细" hidden>
+    <button id="decisionView" type="button" aria-pressed="true" aria-controls="regularDetail">补货依据</button>
+    <button id="countriesView" type="button" aria-pressed="false" aria-controls="countryMetricsPanel">国家表现</button>
+  </div>
+  <div id="decisionScroll" class="rd-scroll">
+    <section id="regularDetail" aria-label="补货计算依据" hidden></section>
+    <div class="drawer-content" id="countryMetricsPanel">
+    <div class="country-drawer-note">切换国家表现的查看周期，不会改变本次补货采用的日销或数量。</div>
     <div id="countryPeriodTabs" class="country-period-tabs"></div>
     <div id="countrySummaryGrid" class="country-summary-grid"></div>
     <div id="countryMetricsWrap" class="country-metrics-wrap ag-grid-shell"></div>
+    </div>
   </div>
 </aside>
 
@@ -277,6 +279,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261117advance1-regular2"></script>
+<script src="{{ url_for('static', path='js/replenishment_decision.js') }}?v=20261223a"></script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261223decision"></script>
 <script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20260727stagefilters1"></script>
 {% endblock %}
