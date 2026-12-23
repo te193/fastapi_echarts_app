@@ -55,7 +55,7 @@
   ];
   LEVEL_HELP[LEVEL_BELOW_MOQ] = [
     "\u8ba1\u7b97\u8865\u8d27\u91cf\u4f4e\u4e8e\u9996\u9009\u4f9b\u5e94\u5546\u7684\u6700\u5c0f\u8d77\u8ba2\u91cf\u3002",
-    "\u660e\u7ec6\u548c\u5bfc\u51fa\u4fdd\u7559\u539f\u8ba1\u7b97\u7684\u8865\u8d27\u6570\u91cf\u3001\u7bb1\u6570\u548c\u8d27\u503c\uff0c\u4f46\u4e0d\u8ba1\u5165\u7d27\u6025\u3001\u5efa\u8bae\u3001\u8ba1\u5212\u8865\u8d27\u53ca\u9876\u90e8\u53ef\u6267\u884c\u6c47\u603b\u3002"
+    "双路径常规补货单列计算补货量，未到起订量时建议数量、箱数和货值均为零。历史批次保留当时的明细显示规则。"
   ];
   var FLOW_HELP = [
     "\u6d41\u8f6c\u6307\u6807\u53e3\u5f84\uff1a\u6309\u5f53\u524d\u8865\u8d27\u65e5\u671f\u4e0e\u4e0a\u4e00\u4e2a\u5df2\u751f\u6210\u8865\u8d27\u7ed3\u679c\u65e5\u671f\u5bf9\u6bd4\u3002",
@@ -72,12 +72,22 @@
     "\u5468\u671f\u65e5\u9500 = \u5468\u671f\u9500\u91cf / \u5468\u671f\u53ef\u552e\u5929\u6570\uff1b\u5f53\u53ef\u552e\u5929\u6570\u4e0d\u8db3\u65f6\uff0c\u4f1a\u7ed3\u540830\u5929\u65e5\u9500\u505a\u5e73\u6ed1\uff0c\u907f\u514d\u77ed\u5468\u671f\u7f3a\u8d27\u5bfc\u81f4\u65e5\u9500\u88ab\u653e\u5927\u3002",
     "\u5386\u53f290\u5929\u6709\u8d27\u65e5\u9500\u53ea\u7528\u4e8e\u8865\u8d27\u6570\u91cf\u515c\u5e95\u6807\u8bb0\uff0c\u4e0d\u53c2\u4e0e\u5e93\u5b58\u652f\u6491\u5929\u6570\u548c\u5206\u5c42\u5224\u65ad\u3002"
   ];
-  LEVEL_HELP['可售紧张，暂不新增补货'] = ['原层级为库存充足，原补货量为0，FBA当前可售库存÷当前加权日销≤35天。', '核对到货或发货进度，不新增采购。原紧急、建议、计划、日销为0、历史兜底及MOQ规则保持原样。'];
+  var REGULAR_DAILY_HELP = [
+    '常规补货按销售角色分路径，11、12 月可参与角色判断，不参与日销基数或平滑计算。',
+    'C 取全部合格月的日销均值。仅一个月合格，或最近三个连续合格月日销逐月下降且末月低于均值时，与平滑日销取小。',
+    'B 按主站排名选前 2 至 3 个合格月，月均值与平滑日销取小。少于 2 个月暂停常规补货。',
+    '平滑日销用最近 90 个非旺季自然日的有货销量，除以有货天数与 45 中的较大值。'
+  ];
+  LEVEL_HELP['未取得日销'] = ['未通过角色筛选，或选月和有货记录不足。具体原因见常规补货判定说明。'];
+  LEVEL_HELP['非承接链接'] = ['合并组在承接链接上计入建议量，此行不重复补货。'];
+  LEVEL_HELP['禁补店铺'] = ['当前店铺禁止补货。'];
+  LEVEL_HELP['无可承接补货店铺'] = ['当前合并组没有可承接建议的链接。'];
+  LEVEL_HELP['可售紧张，暂不新增补货'] = ['原层级为库存充足，原补货量为0，FBA当前可售库存÷补货日销≤35天。', '核对到货或发货进度，不新增采购。原紧急、建议、计划、日销为0、历史兜底及MOQ规则保持原样。'];
   LEVEL_HELP['提前补货'] = ['温州中信搬厂备货：2026年12月1—5日，对已确认名单提前下一次正常补货。', '按当日库存、日销及固定的原预计下单日期重算，沿用箱规和MOQ；已有采购任务时暂缓新增建议。', '库存天数和采购交期仍显示实际值；本提示不代表已经下单。'];
   [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].forEach(function (level, index) {
     LEVEL_HELP[level] = [
       ['需补货且当前可售天数≤35天。', '需补货且35天<当前可售天数≤65天。', '需补货且当前可售天数>65天。'][index],
-      '分层依据：FBA严格可售库存 ÷ 当前加权日销，不计在途和本地库存，不扣采购交期。',
+      '分层采用 FBA 严格可售库存 ÷ 补货日销，不计在途和本地库存，不扣采购交期。',
       '采购库存池包含FBA可用及在途、本地库存池、海外仓可用及在途；按原交期、需求和箱规规则计算补货量。合并组缺少可靠可售口径时保留原组层级。'
     ];
   });
@@ -110,7 +120,7 @@
     level: "\u5c42\u7ea7",
     store: "\u5e97\u94fa",
     site: "\u56fd\u5bb6\u7c7b\u522b",
-    dailySales: "\u65e5\u9500",
+    dailySales: "补货日销",
     supportDays: "\u652f\u6491\u5929\u6570",
     available: "FBA\u53ef\u7528",
     inTransit: "FBA\u5728\u9014",
@@ -118,7 +128,7 @@
     purchasePlan: "\u8ba1\u5212\u91c7\u8d2d\u6570",
     sales30d: "30\u5929\u9500\u91cf",
     categoryPeriod: "\u5206\u7c7b\u5468\u671f",
-    periodSalableDailySales: "天分类日均销量",
+    periodSalableDailySales: "天链接日均销量",
     periodProfitRate: "\u5929\u8ba2\u5355\u6bdb\u5229\u7387",
     needQty: "\u9700\u6c42\u91cf",
     boxQty: "\u7bb1\u6570",
@@ -210,10 +220,10 @@
   function init() {
     [
       "datePickerBtn", "datePickerValue", "datePickerPanel", "levelSelect", "categoryPeriodSelect", "siteSelect", "storeSelect", "keywordInput", "orderKeywordInput", "salesRoleSelect", "clearFiltersBtn",
-      "periodHint", "summaryGrid", "layerVizGrid", "levelTabs", "tableWrap", "paginationInfo", "paginationNumbers", "pageSizeSelect",
+      "periodHint", "summaryGrid", "regularSummary", "layerVizGrid", "levelTabs", "tableWrap", "paginationInfo", "paginationNumbers", "pageSizeSelect",
       "prevPageBtn", "nextPageBtn", "sortQtyBtn", "sortSupportBtn", "exportReplenishmentBtn",
       "countryDrawerMask", "countryDrawer", "countryDrawerTitle", "countryDrawerSubtitle", "countryDrawerCloseBtn",
-      "countryPeriodTabs", "countrySummaryGrid", "countryMetricsWrap",
+      "countryPeriodTabs", "countrySummaryGrid", "countryMetricsWrap", "regularDetail",
       "flowDrawerMask", "flowDrawer", "flowDrawerTitle", "flowDrawerSubtitle", "flowDrawerCloseBtn",
       "flowSummaryGrid", "flowSankeyChart", "flowDetailWrap"
     ].forEach(function (id) {
@@ -371,12 +381,22 @@
     elements.tableWrap.innerHTML = '<div class="empty-state compact">' + text.loading + '</div>';
     app.apiGet("/api/replenishment", state).then(function (payload) {
       if (current !== token) return;
+      var regularLevel = (meta && meta.levels || []).some(function (item) {
+        return item.regular_only && item.key === state.level;
+      });
       meta = payload.meta || meta || {};
+      if (regularLevel && !(payload.summary || {}).regular_total) {
+        state.level = "all";
+        state.page = 1;
+        render();
+        return;
+      }
       if (!state.snapshot_date && payload.snapshot_date) state.snapshot_date = payload.snapshot_date;
       populateFilters();
       syncControls();
       renderHeader(payload);
       renderSummary(payload);
+      renderRegularSummary(payload.summary || {});
       renderLayerViz(payload);
       renderTabs(payload);
       renderTable(payload);
@@ -416,10 +436,11 @@
 
   function renderSummary(payload) {
     var s = payload.summary || {};
+    var missing = (s.regular_total || {}).missing_cost_count || 0;
     var cards = [
-      [text.replenishSku, formatNumber(s.calc_msku_count), "primary", "\u8865", "紧急/建议/计划/提前补货合计"],
-      [text.replenishQty, formatNumber(s.replenish_qty), "quantity", "\u6570", "\u6309\u7bb1\u89c4\u6574\u540e\u7684\u8865\u8d27\u603b\u6570"],
-      [text.replenishValue, formatCurrency(s.replenish_cost), "value", "\u00a5", "\u6309\u91c7\u8d2d\u4ef7\u805a\u5408"],
+      [text.replenishSku, formatNumber(s.calc_msku_count), "primary", "\u8865", s.regular_total ? "含常规和专项补货" : "紧急/建议/计划/提前补货合计"],
+      [text.replenishQty, formatNumber(s.replenish_qty), "quantity", "\u6570", s.regular_total ? "起订量处理后，含停售理论量" : "按箱规整后的补货总数"],
+      [text.replenishValue, knownCost(s.replenish_cost, missing), "value", "\u00a5", missing ? formatNumber(missing) + " 条缺货值，未计金额" : "按采购价和头程费汇总"],
       [text.skuCount, formatNumber(s.all_msku_count || s.sku_count), "context", "\u603b", "\u53c2\u4e0e\u8865\u8d27\u6d4b\u7b97"],
       [LEVEL_SUFFICIENT + " / " + LEVEL_ZERO_SALES, formatNumber((s.sufficient_count || 0) + (s.zero_sales_count || 0)), "context", "\u4f59", "\u4e0d\u8fdb\u5165\u8865\u8d27\u8ba1\u7b97"]
     ];
@@ -433,6 +454,46 @@
         '</div>'
       ].join("");
     }).join("");
+  }
+
+  function knownCost(value, missing) {
+    if (!missing) return formatCurrency(value);
+    return value ? "已知 " + formatCurrency(value) : "货值不完整";
+  }
+
+  function renderRegularSummary(summary) {
+    var area = elements.regularSummary;
+    var groups = summary.regular_suggestions || [];
+    area.hidden = !groups.length;
+    if (area.hidden) return;
+    function amounts(row) {
+      return formatNumber(row.count) + ' 条 · ' + formatNumber(row.qty) + ' 件 · ' + knownCost(row.cost, row.missing_cost_count);
+    }
+    function buttons(label, rows) {
+      return '<div class="segmented-tabs alert-type-tabs" aria-label="' + label + '">' + rows.map(function (row) {
+        var name = app.escapeHtml(row.filter);
+        return '<button type="button" data-regular="' + name + '" class="' + (state.level === row.filter ? "active" : "") + '">' +
+          app.escapeHtml(row.label || row.filter) + '　' + amounts(row) + '</button>';
+      }).join("") + '</div>';
+    }
+    var total = summary.regular_total;
+    var other = summary.other_total;
+    var warning = total && total.missing_cost_count ? '<small class="regular-warning">常规建议中有 ' + formatNumber(total.missing_cost_count) +
+      ' 条缺采购价、头程费或货值，保留件数，仅汇总已知货值。</small>' : '';
+    area.innerHTML = '<div class="regular-totals"><strong>常规补货　' + (total ? amounts(total) : '') + '</strong>' +
+      (other && other.count ? '<span>专项等其他补货　' + amounts(other) + '</span>' : '') + '</div>' +
+      buttons('按路径', groups.slice(0, 2)) +
+      buttons('按承接状态', groups.slice(2).filter(function (row) {
+        return row.filter !== '缺销售状态' || row.count || row.filter === state.level;
+      })) + warning + '<small>顶部汇总包含专项和常规停售理论量。两组按钮分别按路径与承接状态拆分同一批常规建议，点击筛选，再次点击取消。链接角色按所选周期展示，常规路径以补货日判定为准。</small>';
+    area.querySelectorAll('[data-regular]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        state.level = state.level === button.dataset.regular ? 'all' : button.dataset.regular;
+        state.moq_status = 'all';
+        state.page = 1;
+        render();
+      });
+    });
   }
 
   function renderLayerViz(payload) {
@@ -458,9 +519,9 @@
         return [
           '<div class="replenish-layer-row level-' + app.escapeHtml(String(row.sort || "")) + active + '" data-level="' + app.escapeHtml(level) + '" role="button" tabindex="0">',
           '<span class="layer-mark">' + layerGlyph(row.sort) + '</span>',
-          '<span class="layer-name"><span class="layer-title"><span>' + app.escapeHtml(level) + '</span>' + renderLevelHelp(level) + '</span><small>' + formatNumber(row.sku_count) + ' MSKU</small>' + renderFlowChips(row) + renderCategoryMix(row.category_mix, row.sku_count, level) + '</span>',
+          '<span class="layer-name"><span class="layer-title"><span>' + app.escapeHtml(level) + '</span>' + renderLevelHelp(level, (payload.summary || {}).regular_total) + '</span><small>' + formatNumber(row.sku_count) + ' MSKU</small>' + renderFlowChips(row) + renderCategoryMix(row.category_mix, row.sku_count, level) + '</span>',
           '<strong>' + formatNumber(row.replenish_qty) + '</strong>',
-          '<strong>' + formatCurrency(row.replenish_cost) + '</strong>',
+          '<strong>' + knownCost(row.replenish_cost, row.missing_cost_count) + '</strong>',
           '<span class="layer-progress"><i style="width:' + width + '%"></i></span>',
           '</div>'
         ].join("");
@@ -482,7 +543,9 @@
       '<span class="mix-icon">!</span>',
       '<span class="pool-chip-title">' + text.moqWarning + '</span>',
       '<strong>' + formatNumber((payload.summary || {}).moq_warning_count || 0) + '</strong>',
-      '<small>' + text.replenishQty + ' ' + formatNumber((payload.summary || {}).moq_warning_calculated_qty || 0) + '</small>',
+      ((payload.summary || {}).regular_suggestions || []).length ?
+        '<small>' + text.calculatedReplenishQty + ' ' + formatNumber((payload.summary || {}).moq_warning_calculated_qty || 0) + '</small>' :
+        '<small>' + text.replenishQty + ' ' + formatNumber((payload.summary || {}).moq_warning_calculated_qty || 0) + '</small>',
       '</button>',
       '<div class="pool-note">' + text.skuCount + ' ' + formatNumber((payload.summary || {}).all_msku_count || (payload.summary || {}).sku_count) + '</div>',
       '</div>'
@@ -535,10 +598,10 @@
     }, 0);
   }
 
-  function renderLevelHelp(level) {
+  function renderLevelHelp(level, regular) {
     var lines = (LEVEL_HELP[level] || []).slice();
     if ([LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].indexOf(level) >= 0) {
-      lines = lines.concat(DAILY_SALES_HELP, FLOW_HELP);
+      lines = lines.concat(regular ? REGULAR_DAILY_HELP : DAILY_SALES_HELP, FLOW_HELP);
     }
     if (!lines.length) return "";
     var body = lines.map(function (line) {
@@ -935,6 +998,7 @@
 
   function renderTable(payload) {
     var rows = payload.items || [];
+    var regular = (payload.summary && payload.summary.regular_suggestions || []).length > 0;
     closeLeadTimePopover();
     window.replenishmentLeadTimeRowMap = {};
     if (!rows.length) {
@@ -960,7 +1024,7 @@
       columnDefs: [
         { headerName: text.level, field: "level", pinned: "left", width: 138, minWidth: 132, maxWidth: 190, sort: colSort("level"), cellClass: 'replenishment-level-cell', tooltipField: 'level', cellRenderer: renderReplenishmentLevelCell },
         { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
-        { headerName: '总库存可支撑天数', field: 'support_days', colId: 'total_support_days', width: 174, sortable: false, type: 'numericColumn', headerTooltip: '总库存可支撑天数＝采购库存池÷补货加权日销；包含FBA可用、FBA在途、本地库存池、海外仓可用及海外仓在途。历史快照按当时已采集范围展示。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
+        { headerName: '总库存可支撑天数', field: 'support_days', colId: 'total_support_days', width: 174, sortable: false, type: 'numericColumn', headerTooltip: '总库存可支撑天数＝采购库存池÷补货日销。包含FBA可用、FBA在途、本地库存池、海外仓可用及海外仓在途。历史快照按当时已采集范围展示。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
@@ -968,10 +1032,22 @@
         { headerName: text.countryPerformance, field: "country_summary", width: 188, cellRenderer: renderCountrySummaryCell },
         { headerName: text.listingTags, field: "listing_tags", width: 190, minWidth: 150, maxWidth: 260, sort: colSort("listing_tags"), tooltipField: "listing_tags", cellClass: "ag-truncate-column listing-tags-column", cellRenderer: renderDashCell },
         { headerName: text.productTags, field: "product_tags", width: 190, minWidth: 150, maxWidth: 260, sortable: false, tooltipField: "product_tags", headerTooltip: "本地产品当前标签，历史补货结果也展示当前标签", cellClass: "ag-truncate-column listing-tags-column", cellRenderer: renderDashCell },
-        numberColumn(text.dailySales, "daily_sales", 112, 2),
-        numberColumn(categoryPeriod + text.periodSalableDailySales, "category_daily_sales_30d", 132, 2),
+        numberColumn(text.dailySales, "daily_sales", 120, 2),
+        { headerName: '常规补货路径', field: 'regular_route', width: 154, hide: !regular, sortable: false, tooltipField: 'regular_rule_version',
+          cellRenderer: function (params) {
+            if (params.value === 'C') return 'C · 近期稳定';
+            if (params.value === 'B') return 'B · 历史优秀';
+            return params.data.regular_rule_version ? '未入选' : '—';
+          } },
+        { headerName: '常规补货判定说明', field: 'regular_reason', width: 258, hide: !regular, sortable: false, tooltipField: 'regular_reason', cellClass: 'ag-truncate-column', cellRenderer: renderDashCell },
+        { headerName: '销售状态', field: 'sales_status', width: 146, hide: !regular, sortable: false,
+          cellRenderer: function (params) {
+            if (params.data.regular_rule_version && params.data.replenish_qty > 0 && params.value === '停售中') return '<span class="status-pill warning">停售 · 理论量</span>';
+            return renderDashCell(params);
+          } },
+        numberColumn(categoryPeriod + text.periodSalableDailySales, "category_daily_sales_30d", 158, 2),
         { headerName: categoryPeriod + text.periodProfitRate, field: "profit_rate_30d", width: 120, type: "numericColumn", sort: colSort("profit_rate_30d"), cellRenderer: function (params) { return window.kanbanGrid.percent(params.value, 2); } },
-        { headerName: text.category, field: "category", width: 118, sort: colSort("category") },
+        { headerName: "本链接销售角色", field: "category", width: 148, sort: colSort("category"), headerTooltip: "按所选周期统计本链接的销售角色。常规补货资格、跟卖合并结果见常规补货路径和判定说明。" },
         {
           headerName: "总库存 / 交期",
           field: "support_days",
@@ -999,7 +1075,7 @@
         { headerName: "来源剩余库容(m³)", field: "capacity_remaining_m3", width: 156, sortable: false, type: "numericColumn", tooltipField: "capacity_tooltip", tooltipComponent: CapacityTooltip, cellRenderer: function (params) { return params.value == null ? "—" : formatNumber(params.value, 6); } },
         { headerName: "本行补货体积估算(m³)", field: "capacity_demand_volume_m3", width: 178, sortable: false, type: "numericColumn", tooltipField: "capacity_tooltip", tooltipComponent: CapacityTooltip, cellRenderer: function (params) { return params.value == null ? "—" : formatNumber(params.value, 6); } },
         numberColumn(text.boxQty, "box_qty", 96, 0),
-        { headerName: text.replenishValue, field: "cost", width: 132, type: "numericColumn", sort: colSort("cost"), cellRenderer: function (params) { return formatCurrency(params.value); } },
+        { headerName: text.replenishValue, field: "cost", width: 132, type: "numericColumn", sort: colSort("cost"), cellRenderer: function (params) { return params.value == null ? "货值缺失" : formatCurrency(params.value); } },
         { headerName: text.followStatus, field: "follow_status", width: 112, sort: colSort("follow_status"), cellRenderer: function (params) { return '<span class="status-pill">' + app.escapeHtml(params.value || "") + '</span>'; } },
         { headerName: text.followOriginLink, field: "follow_origin_link", width: 142, sort: colSort("follow_origin_link"), tooltipField: "follow_origin_link", cellClass: "ag-truncate-column", cellRenderer: renderDashCell },
         { headerName: text.followedStatus, field: "followed_status", width: 118, sort: colSort("followed_status"), cellRenderer: function (params) { return '<span class="status-pill">' + app.escapeHtml(params.value || "") + '</span>'; } },
@@ -1052,10 +1128,12 @@
     var top = summary.top_countries || "";
     var label = countryCount ? (top || ("\u56fd\u5bb6 " + countryCount + " \u4e2a")) : "\u67e5\u770b\u660e\u7ec6";
     var key = countryRowKey(data);
+    var hint = countryCount ? "30天销量最高" : "点击查看 7/14/30/90 天";
+    if (data.regular_rule_version) hint = countryCount ? "30天销量最高 · 查看补货依据" : "查看补货依据与国家明细";
     return [
       '<button type="button" class="country-summary-button" data-country-detail="1" data-row-key="' + app.escapeHtml(key) + '">',
       '<span>' + app.escapeHtml(label) + '</span>',
-      '<small>' + app.escapeHtml(countryCount ? "\u0033\u0030\u5929\u9500\u91cf\u6700\u9ad8" : "\u70b9\u51fb\u67e5\u770b 7/14/30/90 \u5929") + '</small>',
+      '<small>' + app.escapeHtml(hint) + '</small>',
       '</button>'
     ].join("");
   }
@@ -1065,6 +1143,59 @@
     return [row.cur_date || "", row.country || "", row.store || "", row.msku || ""].map(function (part) {
       return encodeURIComponent(String(part));
     }).join("|");
+  }
+
+  function renderRegularDetail(row) {
+    var area = elements.regularDetail;
+    area.hidden = !row.regular_rule_version;
+    area.textContent = "";
+    if (area.hidden) return;
+    var d = row.regular_detail || {};
+    var lines = [];
+    var roles = {101: "明星", 102: "潜力", 103: "瘦狗", 104: "问题"};
+    function line(label, parts) {
+      var value = parts.filter(Boolean).join(" · ");
+      if (value) lines.push("<dt>" + label + "</dt><dd>" + app.escapeHtml(value) + "</dd>");
+    }
+    function result(info) {
+      if (info.passed == null) return "记录不足";
+      return info.passed ? "达标" : "未达标";
+    }
+    function rate(value) {
+      return typeof value === "number" ? formatNumber(value, 4) + " 件/天" : "";
+    }
+    var object = d.merged ? "跟卖合并组" : d.merged === false ? "单链接" : "";
+    if (d.merged && d.member_count) object += "（" + d.member_count + " 条链接）";
+    line("计算对象", [object, d.merged && row.asin_merge_target && "承接到 " + row.asin_merge_target,
+      d.biz_date && "销售截至 " + d.biz_date]);
+    line("销售角色", Object.keys(d.periods || {}).map(function (span) {
+      var period = d.periods[span];
+      var source = period.source || "";
+      if (period.observed_days != null) source += " " + period.observed_days + " 天";
+      return span + " 天 " + (roles[period.tag] || result(period)) + (source ? "（" + source + "）" : "");
+    }));
+    line("逐月复核", (d.recent_months || []).map(function (m) {
+      var coverage = m.days && m.observed_days < m.days ? "（已报 " + m.observed_days + "/" + m.days + " 天）" : "";
+      return m.month + " " + result(m) + coverage;
+    }));
+    line("路径判断", [row.regular_route && "路径 " + row.regular_route, d.entry_reason,
+      d.main_site && "主站 " + d.main_site, d.qualified_months != null && d.qualified_months + " 个合格月"]);
+    line("入选月日销", (d.selected_months || []).map(function (m) {
+      return m.month + " " + rate(m.daily);
+    }));
+    line("历史均值", [rate(d.history_daily)]);
+    line("平滑区间", (d.smooth_window || []).map(function (span) { return span.join(" 至 "); }));
+    line("平滑日销", [d.smooth_live_days != null && "有货 " + d.smooth_live_days + " 天",
+      d.smooth_missing_days != null && "缺记录 " + d.smooth_missing_days + " 天",
+      d.smooth_daily != null && d.smooth_live_days < 45 && "有货不足 45 天，按 45 天平滑",
+      d.smooth_daily != null && d.smooth_qty != null && d.smooth_live_days != null ?
+        formatNumber(d.smooth_qty) + " 件 ÷ " + Math.max(45, d.smooth_live_days) + " 天 = " + rate(d.smooth_daily)
+        : rate(d.smooth_daily)]);
+    line("计算结果", [row.regular_reason || d.rule,
+      d.take_min && d.down != null ? (d.down ? "采用较低的平滑日销" : "取小后保留历史均值") :
+        d.take_min === false && "不取小"]);
+    var title = ["常规补货依据", rate(row.daily_sales)].filter(Boolean).join("　");
+    area.innerHTML = "<strong>" + app.escapeHtml(title) + "</strong><dl>" + lines.join("") + "</dl>";
   }
 
   function openCountryDrawer(row) {
@@ -1078,6 +1209,7 @@
     elements.countryDrawer.setAttribute("aria-hidden", "false");
     elements.countryDrawerTitle.textContent = [row.msku || "-", row.store || "-", row.country || "-"].join(" / ");
     elements.countryDrawerSubtitle.textContent = (row.sku || "") + (row.level ? (" · " + row.level) : "");
+    renderRegularDetail(row);
     fetchCountryMetrics();
   }
 
@@ -1319,7 +1451,7 @@
       width: width,
       type: "numericColumn",
       sort: colSort(field),
-      cellRenderer: function (params) { return '<strong class="ag-number-strong">' + formatNumber(params.value, digits) + '</strong>'; }
+      cellRenderer: function (params) { return params.value == null ? '—' : '<strong class="ag-number-strong">' + formatNumber(params.value, digits) + '</strong>'; }
     };
   }
 
@@ -1550,6 +1682,7 @@
     if (key === 5) return "0";
     if (key === 6) return "\u53f2";
     if (key === 7) return "\u8d77";
+    if (key >= 10 && key <= 13) return ["暂", "并", "禁", "缺"][key - 10];
     return "-";
   }
 })();

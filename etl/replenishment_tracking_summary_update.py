@@ -1025,8 +1025,10 @@ select
     l.support_replenish_level,
     l.support_replenish_level_sort,
     a.historical_replenishment_levels,
-    coalesce(l.replenish_qty, 0),
-    coalesce(l.replenish_cost, 0),
+    case when l.moq_status is not null then coalesce(l.executable_replenish_qty, 0)
+         else coalesce(l.replenish_qty, 0) end,
+    case when l.moq_status is not null then coalesce(l.executable_replenish_cost, 0)
+         else coalesce(l.replenish_cost, 0) end,
     {PRODUCT_CATEGORY_30D_SQL},
     {PRODUCT_CATEGORY_7D_SQL},
     {PRODUCT_CATEGORY_14D_SQL},

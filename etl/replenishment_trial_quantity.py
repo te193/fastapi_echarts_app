@@ -163,13 +163,16 @@ def trial_decision(row, snapshot, days, biz_date):
                 reason=reason or ("产品组补货目标链接" if snapshot["asin_merge_flag"] else None))
 
 
-def apply_fixed_trial_quantities(conn, schemas, snapshot_date, advice, *, biz_date):
+def apply_fixed_trial_quantities(conn, schemas, snapshot_date, advice, *, biz_date, clear_regular=True):
     if not advice:
         return 0
     schema = schema_name(schemas.target_schema)
+    reset = ("regular_rule_version=null, regular_route=null, regular_reason=null, "
+             "regular_detail=null," if clear_regular else "")
     sql = f"""
         update `{schema}`.dashboard_pur_plan_replenish_data
         set history_recovery_flag=0, replenish_block_reason=%(reason)s,
+            {reset}
             daily_avg_sales=%(daily)s, pre_daily_avg_sales=%(daily)s,
             pre_normal_replenish_need_qty=120*%(daily)s-%(stock)s,
             sales_change_rate_adj=null, sales_adj_factor=1,

@@ -158,6 +158,8 @@ def parse_args(argv: Sequence[str] | None = None) -> RunnerOptions:
                         help="Run pricing after sales roles without overlapping branches.")
     parser.add_argument("--no-notify", action="store_true",
                         help="Perform real updates without sending milestone or final messages.")
+    parser.add_argument("--legacy-regular", action="store_true",
+                        help="Use the previous regular calculation in the replenishment step only.")
     known, _unknown = parser.parse_known_args(raw_args)
     return RunnerOptions(dry_run=known.dry_run,
                          etl_args=tuple(arg for arg in raw_args if arg not in ('--serial', '--no-notify')),
@@ -193,13 +195,16 @@ def build_step_command(step: EtlStep, args: Sequence[str], python_executable: st
                                          ('--allow-source-max-mismatch', '--dry-run')),
         'replenishment': (('--biz-date', '--snapshot-date', '--candidate-days',
                            '--history-start-date', '--history-end-date', '--batch-size'),
-                          ('--skip-ddl', '--dry-run')),
+                          ('--skip-ddl', '--dry-run', '--legacy-regular')),
         'replenishment_tracking': (('--cutoff-date',), ('--dry-run',)),
         'return_goods': (('--snapshot-date', '--lookback-days', '--batch-size'), ('--dry-run',)),
         'return_strategy': (('--biz-date',), ('--dry-run',)),
         'label_analysis': ((), ('--dry-run',)),
     }
-    selected = _select_arguments(args, *profiles[step.key]) if step.key in profiles else list(args)
+    if step.key in profiles:
+        selected = _select_arguments(args, *profiles[step.key])
+    else:
+        selected = [arg for arg in args if arg != '--legacy-regular']
     if step.key == 'return_strategy':
         selected = [arg.replace('--biz-date', '--snapshot-date', 1) for arg in selected]
     if step.key == 'dashboard':

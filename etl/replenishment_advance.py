@@ -197,7 +197,7 @@ def prepare_campaign(day, schemas, *, campaign=None, source_factory=None):
     return dict(campaign=c, suppliers=suppliers, orders=orders, plans=plans)
 
 
-def apply_campaign(conn, schemas, day, *, source_factory=None, prepared=None):
+def apply_campaign(conn, schemas, day, *, source_factory=None, prepared=None, clear_regular=True):
     """Called inside the normal result transaction, before its commit and MOQ.
 
     No commit or DDL here. Caller prepares source evidence before rebuilding
@@ -273,9 +273,12 @@ def apply_campaign(conn, schemas, day, *, source_factory=None, prepared=None):
                 if saved and saved['basis_date'] > day:
                     result = dict(status='anchor_from_future',qty=ZERO)
                 if result['status'] == 'advance':
+                    reset = ("regular_rule_version=null, regular_route=null, regular_reason=null, "
+                             "regular_detail=null," if clear_regular else "")
                     q.execute(f'''update `{schema}`.dashboard_pur_plan_replenish_data set
                         replenish_qty=%s,replenish_box_qty=%s,replenish_cost=%s,replenish_need_qty=%s,
                         support_replenish_level='提前补货',support_replenish_level_sort=9,
+                        {reset}
                         replenish_block_reason=%s,asin_merge_reason=case when asin_merge_flag=1 then %s else asin_merge_reason end
                         where cur_date=%s and country_category=%s and seller_name_new=%s and seller_sku_adj=%s''',
                         (result['qty'],result['boxes'],result['cost'],result['need'],REASON,REASON,day,country,item['store'],msku))

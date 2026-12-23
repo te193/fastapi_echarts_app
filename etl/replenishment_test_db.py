@@ -244,7 +244,9 @@ def build_params(snapshot_date: date) -> dict[str, date]:
         "previous_snapshot_date": snapshot_date - timedelta(days=1),
         "biz_date": biz_date,
         "previous_biz_date": biz_date - timedelta(days=1),
-        "product_start_date": biz_date - timedelta(days=179),
+        # The full date window is needed for non-peak months and fallback
+        # roles. The candidate and legacy ranking windows are unchanged.
+        "product_start_date": biz_date - timedelta(days=364),
         "history_start_date": date(history_year, 1, 1) - timedelta(days=90),
         "history_end_date": date(history_year, 12, 31) + timedelta(days=90),
     }
@@ -507,7 +509,8 @@ def build_verification_queries(production_schema: str, test_schema: str) -> dict
                    and r.seller_name_new = a.seller_name_new
                    and r.seller_sku_adj = a.seller_sku_adj
             where r.cur_date = %(snapshot_date)s
-              and a.asin_merge_target_flag = 1
+              and a.asin_merge_target_flag = 1 and a.asin_merge_flag = 1
+              and r.trial_fixed_replenish_qty is null
         """,
     }
 

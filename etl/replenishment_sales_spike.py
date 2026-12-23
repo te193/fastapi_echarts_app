@@ -298,6 +298,7 @@ def refresh_replenishment_sales_spike_flags(
     snapshot_date: date,
     biz_date: date,
     calibration_path: Path,
+    commit: bool = True,
 ) -> int:
     calibration = load_spike_calibration(calibration_path)
     schema = schemas.target_schema.replace("`", "``")
@@ -418,5 +419,6 @@ def refresh_replenishment_sales_spike_flags(
             update_params,
         )
         affected_rows = max(cursor.rowcount, 0)
-    conn.commit()
+    if commit:
+        conn.commit()
     return affected_rows

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -51,6 +52,28 @@ FLOW_ALL = "all"
 FLOW_ENTRY_LABEL = "\u65e0\u8bb0\u5f55"
 REPLENISHMENT_ACTIVE_LEVELS = {LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED, LEVEL_ADVANCE}
 REPLENISHMENT_PASSIVE_LEVELS = {LEVEL_SUFFICIENT, LEVEL_ZERO_SALES, '可售紧张，暂不新增补货'}
+REGULAR_LEVELS = ("未取得日销", "非承接链接", "禁补店铺", "无可承接补货店铺")
+REPLENISHMENT_PASSIVE_LEVELS.update(REGULAR_LEVELS)
+REGULAR_COLUMNS = {"regular_route", "regular_reason", "regular_rule_version"}
+REGULAR_PATHS = {
+    "路径 C · 近期稳定": "regular_route = 'C'",
+    "路径 B · 历史优秀": "regular_route = 'B'",
+}
+REGULAR_FILTERS = {
+    "路径 C · 有建议": "regular_route = 'C'",
+    "路径 B · 有建议": "regular_route = 'B'",
+    "在售建议": "sales_status = '在售中'",
+    "承接停售": "sales_status = '停售中'",
+    "缺销售状态": "coalesce(sales_status, '') not in ('在售中','停售中')",
+}
+REGULAR_FILTER_LABELS = {
+    "在售建议": "常规在售",
+    "承接停售": "常规停售 · 理论量",
+    "缺销售状态": "常规缺销售状态",
+}
+REGULAR_POSITIVE = "regular_rule_version is not null and executable_replenish_qty > 0"
+REGULAR_COST_MISSING = "(max_cg_price is null or max_cg_transport_costs is null or executable_replenish_cost is null)"
+REGULAR_COST = f"case when executable_replenish_qty > 0 and {REGULAR_COST_MISSING} then null else executable_replenish_cost end"
 CLEARANCE_BLOCK_REASON = "清货名单，禁止补货"
 CLEARANCE_ZERO_COLUMNS = (
     "replenish_qty", "replenish_box_qty", "replenish_cost",
@@ -69,6 +92,7 @@ FLOW_LEVEL_ORDER = {
     LEVEL_BELOW_MOQ: 7,
     LEVEL_UNKNOWN: 8,
     LEVEL_ADVANCE: 9,
+    **{name: rank for rank, name in enumerate(REGULAR_LEVELS, 10)},
     FLOW_ENTRY_LABEL: 99,
 }
 PRODUCT_CATEGORY_SQL_COLUMNS = {
@@ -230,6 +254,11 @@ REPLENISHMENT_COLUMN_LABELS.update({
 
 REPLENISHMENT_EXPORT_LABEL_OVERRIDES = {
     "final_profit_rate": "订单原始毛利率",
+    "daily_avg_sales": "补货日销",
+    "abcd_category": "本链接销售角色",
+    "regular_route": "常规补货路径",
+    "regular_reason": "常规补货判定说明",
+    "regular_rule_version": "常规补货规则版本",
 }
 
 REPLENISHMENT_EXPORT_HIDDEN_HIGHLIGHT_COLUMNS = (
@@ -243,6 +272,7 @@ REPLENISHMENT_EXPORT_HIDDEN_HIGHLIGHT_COLUMNS = (
 )
 
 REPLENISHMENT_EXPORT_EXCLUDED_COLUMNS = {
+    "regular_detail",
     "stockout_status",
     "gamount_30d",
     "gamount_14d",
@@ -280,6 +310,54 @@ def to_float(value: Any) -> float:
     if isinstance(value, Decimal):
         return float(value)
     return float(value)
+
+
+def _daily_value(value: Any) -> float | None:
+    return round(to_float(value), 4) if value is not None else None
+
+
+def _regular_detail(raw: Any) -> dict[str, Any] | None:
+    """Expose only the decision inputs used by the drawer, never the raw trace."""
+    try:
+        data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    def fields(record, names):
+        return {key: value for key in names if (value := record.get(key)) is not None
+                and (isinstance(value, (str, bool, int)) or isinstance(value, float) and math.isfinite(value))}
+
+    def entries(key):
+        value = data.get(key)
+        return value if isinstance(value, list) else []
+
+    detail = fields(data, (
+        "biz_date", "member_count", "merged", "entry_reason", "main_site", "qualified_months",
+        "history_daily", "rule", "take_min", "down", "smooth_live_days", "smooth_missing_days",
+        "smooth_qty", "smooth_daily",
+    ))
+    periods = data.get("periods")
+    if isinstance(periods, dict):
+        detail["periods"] = {
+            span: fields(periods[span], ("passed", "source", "tag", "observed_days"))
+            for span in ("90", "180", "365") if isinstance(periods.get(span), dict)
+        }
+    detail["recent_months"] = [
+        fields(month, ("month", "passed", "days", "observed_days"))
+        for month in entries("recent_months") if isinstance(month, dict) and isinstance(month.get("month"), str)
+    ]
+    selected = {month for month in entries("selected_months") if isinstance(month, str)}
+    detail["selected_months"] = [
+        fields(month, ("month", "daily")) for month in entries("months")
+        if isinstance(month, dict) and isinstance(month.get("month"), str) and month["month"] in selected
+    ]
+    detail["smooth_window"] = [
+        span for span in entries("smooth_window")
+        if isinstance(span, list) and len(span) == 2 and all(isinstance(d, str) for d in span)
+    ]
+    return detail
 
 
 def to_int(value: Any) -> int:
@@ -337,6 +415,22 @@ class ReplenishmentDataService:
     def _cached(self, key, loader):
         cache = getattr(self, "_query_cache", None)
         return cache.get(key, loader) if cache is not None else loader()
+
+    @staticmethod
+    def _regular_snapshot_columns(conn, selected_date):
+        # Older databases may not have the columns yet. Check before selecting them.
+        with conn.cursor() as cursor:
+            cursor.execute("""
+                select column_name as column_name from information_schema.columns
+                where table_schema = database() and table_name = 'dashboard_pur_plan_replenish_data'
+                  and column_name in ('regular_route', 'regular_reason', 'regular_rule_version', 'regular_detail')
+            """)
+            columns = frozenset(row["column_name"] for row in cursor.fetchall())
+            if not REGULAR_COLUMNS.issubset(columns):
+                return frozenset()
+            cursor.execute("""select 1 from dashboard_pur_plan_replenish_data
+                where cur_date = %s and regular_rule_version is not null limit 1""", (selected_date,))
+            return columns if cursor.fetchone() else frozenset()
 
     def _data_revision(self, conn, selected_date):
         """Check both dates and country metrics before reusing local query results."""
@@ -426,6 +520,9 @@ class ReplenishmentDataService:
             if not selected_date:
                 return self._empty_payload(page, page_size)
             revision = self._data_revision(conn, selected_date) if hasattr(self, "_query_cache") else ()
+            regular_columns = self._cached(("regular", revision, selected_date),
+                                           lambda: self._regular_snapshot_columns(conn, selected_date))
+            regular = bool(regular_columns)
             filters, params = self._build_where(
                 selected_date,
                 level,
@@ -435,7 +532,10 @@ class ReplenishmentDataService:
                 keyword,
                 category_expr=period_metrics["category_expr"],
                 moq_status=moq_status,
+                regular_fields=regular,
             )
+            if "regular_detail" in regular_columns:
+                params["regular_detail_available"] = True
             scope = (revision, selected_date, filters, tuple(sorted(params.items())), safe_category_period_days)
             summary = self._cached(("summary", scope), lambda: self._summary(conn, filters, params))
             level_summary = self._cached(("levels", scope), lambda: self._level_summary(conn, filters, params, period_metrics["category_expr"]))
@@ -455,6 +555,10 @@ class ReplenishmentDataService:
             capacity_demand = self._cached(("demand", revision, selected_date),
                 lambda: self._capacity_demand_items(conn, selected_date)) if items else []
             meta = self._cached(("meta", revision), lambda: self._meta(conn))
+            if regular:
+                extra = [{"key": key, "label": REGULAR_FILTER_LABELS.get(key, key), "regular_only": True}
+                         for key in (*REGULAR_LEVELS, *REGULAR_PATHS, *REGULAR_FILTERS)]
+                meta = {**meta, "levels": [*meta["levels"], *extra]}
 
         self._attach_product_tags(items, "sku")
         capacity_service = getattr(self, "_capacity_service", None) or ReplenishmentCapacityService(self._connect_capacity_source)
@@ -563,6 +667,7 @@ class ReplenishmentDataService:
                 return {"columns": [], "rows": [], "snapshot_date": None}
             safe_category_period_days = self._normalize_product_category_period_days(category_period_days)
             period_metrics = self._product_category_metric_sql(safe_category_period_days)
+            columns = self._export_columns(conn)
             filters, params = self._build_where(
                 selected_date,
                 level,
@@ -572,8 +677,8 @@ class ReplenishmentDataService:
                 keyword,
                 category_expr=period_metrics["category_expr"],
                 moq_status=moq_status,
+                regular_fields=REGULAR_COLUMNS.issubset(col["name"] for col in columns),
             )
-            columns = self._export_columns(conn)
             selected_columns = list(
                 dict.fromkeys(
                     [col["name"] for col in columns]
@@ -624,6 +729,8 @@ class ReplenishmentDataService:
                 pos = next(i for i, col in enumerate(columns) if col["name"] == "trial_replenishment_action")
                 columns.insert(pos + 1, {"name": "trial_post_support_days", "label": "新品补货后可售天数"})
             columns.extend(dict(column) for column in CAPACITY_COLUMNS)
+            if not any(row.get("regular_rule_version") for row in rows):
+                columns = [col for col in columns if col["name"] not in REGULAR_COLUMNS]
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
                     "clearance_rows": clearance_rows}
 
@@ -1075,10 +1182,17 @@ class ReplenishmentDataService:
         keyword: str,
         category_expr: str | None = None,
         moq_status: str = "all",
+        regular_fields: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         clauses = ["cur_date = %(snapshot_date)s"]
         params: dict[str, Any] = self._with_display_level_params({"snapshot_date": snapshot_date})
-        if level and level != "all":
+        if regular_fields:
+            params["regular_fields"] = True
+        if regular_fields and level in REGULAR_FILTERS:
+            clauses.append(f"{REGULAR_POSITIVE} and {REGULAR_FILTERS[level]}")
+        elif regular_fields and level in REGULAR_PATHS:
+            clauses.append(f"regular_rule_version is not null and {REGULAR_PATHS[level]}")
+        elif level and level != "all":
             clauses.append(f"{self._display_level_expr()} = %(level)s")
             params["level"] = level
         if category and category != "all" and category_expr:
@@ -1118,10 +1232,28 @@ class ReplenishmentDataService:
             "level_below_moq": LEVEL_BELOW_MOQ,
         }
         display_level_expr = self._display_level_expr()
-        display_replenish_qty_expr = self._display_replenish_qty_expr()
-        display_replenish_box_qty_expr = self._display_replenish_box_qty_expr()
-        display_replenish_cost_expr = self._display_replenish_cost_expr()
-        calc_pool_condition = self._calc_pool_condition()
+        regular = params.get("regular_fields", False)
+        amounts = self._snapshot_amounts(regular)
+        calc_pool_condition = self._calc_pool_condition(regular_fields=regular)
+        # These filters and subtotals share a predicate. Count positive target
+        # rows only; unassigned members still appear in the full link detail.
+        splits = []
+        if regular:
+            groups = {"total": REGULAR_POSITIVE}
+            groups.update({str(i): f"{REGULAR_POSITIVE} and {condition}"
+                           for i, condition in enumerate(REGULAR_FILTERS.values())})
+            for i, eligible in groups.items():
+                for key, column in (("count", "1"), ("qty", "executable_replenish_qty"),
+                                    ("cost", REGULAR_COST), ("missing", REGULAR_COST_MISSING)):
+                    splits.append(f"sum(case when {eligible} then {column} else 0 end) as reg_{i}_{key},")
+            # Use the saved precision and original rules for e.g. the 302 rows.
+            other_qty = self._display_replenish_qty_expr()
+            other_cost = self._display_replenish_cost_expr()
+            splits.extend([
+                f"sum(case when regular_rule_version is null and ({other_qty}) > 0 then 1 else 0 end) as other_count,",
+                f"sum(case when regular_rule_version is null then {other_qty} else 0 end) as other_qty,",
+                f"sum(case when regular_rule_version is null then {other_cost} else 0 end) as other_cost,",
+            ])
         with conn.cursor() as cursor:
             cursor.execute(
                 f"""
@@ -1130,9 +1262,10 @@ class ReplenishmentDataService:
                     count(*) as all_msku_count,
                     count(*) as detail_row_count,
                     sum(case when {calc_pool_condition} then 1 else 0 end) as calc_msku_count,
-                    sum({display_replenish_qty_expr}) as replenish_qty,
-                    sum({display_replenish_box_qty_expr}) as replenish_box_qty,
-                    sum({display_replenish_cost_expr}) as replenish_cost,
+                    sum({amounts['replenish_qty']}) as replenish_qty,
+                    sum({amounts['replenish_box_qty']}) as replenish_box_qty,
+                    sum({amounts['replenish_cost']}) as replenish_cost,
+                    {' '.join(splits)}
                     avg(inventory_support_days) as avg_support_days,
                     sum(case when {display_level_expr} = %(level_urgent)s then 1 else 0 end) as urgent_count,
                     sum(case when {display_level_expr} = %(level_suggested)s then 1 else 0 end) as suggested_count,
@@ -1148,11 +1281,27 @@ class ReplenishmentDataService:
                 query_params,
             )
             row = cursor.fetchone() or {}
+
+        def subtotal(prefix):
+            count = to_int(row.get(f"{prefix}_count"))
+            missing = to_int(row.get(f"{prefix}_missing"))
+            return {
+                "count": count, "qty": to_int(row.get(f"{prefix}_qty")),
+                "cost": None if missing and missing == count else round(to_float(row.get(f"{prefix}_cost")), 2),
+                "missing_cost_count": missing,
+            }
+
         return {
             "sku_count": to_int(row.get("sku_count")),
             "all_msku_count": to_int(row.get("all_msku_count")),
             "detail_row_count": to_int(row.get("detail_row_count")),
             "calc_msku_count": to_int(row.get("calc_msku_count")),
+            "regular_total": subtotal("reg_total") if regular else None,
+            "other_total": subtotal("other") if regular else None,
+            "regular_suggestions": [
+                {"filter": label, "label": REGULAR_FILTER_LABELS.get(label, label), **subtotal(f"reg_{i}")}
+                for i, label in enumerate(REGULAR_FILTERS)
+            ] if regular else [],
             "replenish_qty": round(to_float(row.get("replenish_qty")), 2),
             "replenish_box_qty": round(to_float(row.get("replenish_box_qty")), 2),
             "replenish_cost": round(to_float(row.get("replenish_cost")), 2),
@@ -1170,9 +1319,10 @@ class ReplenishmentDataService:
     def _level_summary(self, conn, filters: str, params: dict[str, Any], category_expr: str) -> list[dict[str, Any]]:
         display_level_expr = self._display_level_expr()
         display_level_sort_expr = self._display_level_sort_expr()
-        display_replenish_qty_expr = self._display_replenish_qty_expr()
-        display_replenish_cost_expr = self._display_replenish_cost_expr()
-        calc_pool_condition = self._calc_pool_condition()
+        regular = params.get("regular_fields", False)
+        amounts = self._snapshot_amounts(regular)
+        calc_pool_condition = self._calc_pool_condition(regular_fields=regular)
+        missing = f"sum(case when {REGULAR_POSITIVE} and {REGULAR_COST_MISSING} then 1 else 0 end)" if regular else "0"
         query_params = self._with_display_level_params(params)
         with conn.cursor() as cursor:
             cursor.execute(
@@ -1184,8 +1334,9 @@ class ReplenishmentDataService:
                     count(*) as all_msku_count,
                     count(*) as detail_row_count,
                     sum(case when {calc_pool_condition} then 1 else 0 end) as calc_msku_count,
-                    sum({display_replenish_qty_expr}) as replenish_qty,
-                    sum({display_replenish_cost_expr}) as replenish_cost,
+                    sum({amounts['replenish_qty']}) as replenish_qty,
+                    sum({amounts['replenish_cost']}) as replenish_cost,
+                    {missing} as missing_cost_count,
                     avg(inventory_support_days) as avg_support_days
                 from {self._role_source(params)} role_rows
                 where {filters}
@@ -1256,19 +1407,25 @@ class ReplenishmentDataService:
                 "calc_msku_count": to_int(row.get("calc_msku_count")),
                 "replenish_qty": round(to_float(row.get("replenish_qty")), 2),
                 "replenish_cost": round(to_float(row.get("replenish_cost")), 2),
+                "missing_cost_count": to_int(row.get("missing_cost_count")),
                 "avg_support_days": round(to_float(row.get("avg_support_days")), 2),
                 "category_mix": category_mix.get(to_int(row.get("display_level_sort")), []),
             }
             for row in rows
         ]
 
-    def _calc_pool_condition(self, prefix: str = "") -> str:
-        return (
+    def _calc_pool_condition(self, prefix: str = "", *, regular_fields: bool = False) -> str:
+        legacy = (
             f"{prefix}support_replenish_level_sort in (1, 2, 3, 9) "
             f"and coalesce({prefix}moq_status, '') <> 'below_minimum' "
             f"and not (coalesce({prefix}asin_merge_flag, 0) = 1 "
             f"and coalesce({prefix}replenish_qty, 0) = 0)"
         )
+        if regular_fields:
+            # A 302 link can be short on stock but have no purchase advice.
+            # Count its final units just like regular and campaign orders.
+            return f"{prefix}executable_replenish_qty > 0"
+        return legacy
 
     def _level_flow_summary(
         self,
@@ -1470,6 +1627,27 @@ class ReplenishmentDataService:
             f"then {self._calculated_replenish_cost_expr(alias)} "
             f"else {self._display_replenish_cost_expr(alias)} end"
         )
+
+    def _snapshot_amounts(self, regular_fields: bool, *, detail: bool = False) -> dict[str, str]:
+        """Regular suggestions use the saved executable amounts, even below MOQ.
+
+        Legacy and 302 rows keep their existing detail and export treatment.
+        """
+        amounts = {
+            "replenish_qty": self._detail_replenish_qty_expr(),
+            "replenish_box_qty": self._detail_replenish_box_qty_expr(),
+            "replenish_cost": self._detail_replenish_cost_expr(),
+        } if detail else {
+            "replenish_qty": self._display_replenish_qty_expr(),
+            "replenish_box_qty": self._display_replenish_box_qty_expr(),
+            "replenish_cost": self._display_replenish_cost_expr(),
+        }
+        if not regular_fields:
+            return amounts
+        for name, legacy in amounts.items():
+            current = REGULAR_COST if name == "replenish_cost" else f"executable_{name}"
+            amounts[name] = f"case when regular_rule_version is not null then {current} else {legacy} end"
+        return amounts
 
     def _display_block_reason_expr(self, alias: str = "") -> str:
         prefix = f"{alias}." if alias else ""
@@ -1920,11 +2098,13 @@ class ReplenishmentDataService:
         if row.get("prev_level") in REPLENISHMENT_ACTIVE_LEVELS and row.get("cur_level") in REPLENISHMENT_PASSIVE_LEVELS:
             return "\u8f6c\u5165\u57fa\u7840\u6c60"
         support_delta = to_float(row.get("cur_support_inventory_qty")) - to_float(row.get("prev_support_inventory_qty"))
-        sales_delta = to_float(row.get("cur_daily_avg_sales")) - to_float(row.get("prev_daily_avg_sales"))
         if support_delta > 0:
             return "\u5e93\u5b58\u589e\u52a0"
         if support_delta < 0:
             return "\u5e93\u5b58\u51cf\u5c11"
+        if row.get("cur_daily_avg_sales") is None or row.get("prev_daily_avg_sales") is None:
+            return "两期补货日销无法比较"
+        sales_delta = to_float(row["cur_daily_avg_sales"]) - to_float(row["prev_daily_avg_sales"])
         if sales_delta > 0:
             return "\u65e5\u9500\u4e0a\u5347"
         if sales_delta < 0:
@@ -1958,8 +2138,8 @@ class ReplenishmentDataService:
             "cur_replenish_cost": round(to_float(row.get("cur_replenish_cost")), 2),
             "prev_support_inventory_qty": round(to_float(row.get("prev_support_inventory_qty")), 2),
             "cur_support_inventory_qty": round(to_float(row.get("cur_support_inventory_qty")), 2),
-            "prev_daily_sales": round(to_float(row.get("prev_daily_avg_sales")), 4),
-            "cur_daily_sales": round(to_float(row.get("cur_daily_avg_sales")), 4),
+            "prev_daily_sales": _daily_value(row.get("prev_daily_avg_sales")),
+            "cur_daily_sales": _daily_value(row.get("cur_daily_avg_sales")),
             "prev_category": row.get("prev_category"),
             "cur_category": row.get("cur_category"),
         }
@@ -1976,15 +2156,32 @@ class ReplenishmentDataService:
         period_metrics: dict[str, str] | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         period_metrics = period_metrics or self._product_category_metric_sql(30)
+        source = self._role_source(params, int(period_metrics["period_days"]))
+        regular_fields = params.get("regular_fields", False)
+        regular_projection = ("r.regular_route, r.regular_reason, r.regular_rule_version, r.sales_status,"
+                              if regular_fields else "")
+        if params.get("regular_detail_available"):
+            regular_projection += " r.regular_detail,"
+        amounts = self._snapshot_amounts(regular_fields, detail=True)
         display_level_expr = self._display_level_expr()
         display_level_sort_expr = self._display_level_sort_expr()
-        display_replenish_qty_expr = self._detail_replenish_qty_expr()
+        display_replenish_qty_expr = amounts["replenish_qty"]
         calculated_replenish_qty_expr = self._calculated_replenish_qty_expr()
-        display_replenish_box_qty_expr = self._detail_replenish_box_qty_expr()
-        display_replenish_cost_expr = self._detail_replenish_cost_expr()
+        display_replenish_box_qty_expr = amounts["replenish_box_qty"]
+        display_replenish_cost_expr = amounts["replenish_cost"]
         display_product_daily_sales_expr = self._display_product_daily_sales_expr(period_metrics, "r")
         display_block_reason_expr = self._display_block_reason_expr("r")
         display_asin_merge_reason_expr = self._display_asin_merge_reason_expr("r")
+        if regular_fields:
+            # A missing role or eligible month is not necessarily sufficient inventory.
+            display_block_reason_expr = (
+                "case when r.regular_rule_version is not null then r.replenish_block_reason "
+                f"else {display_block_reason_expr} end"
+            )
+            display_asin_merge_reason_expr = (
+                "case when r.regular_rule_version is not null then r.asin_merge_reason "
+                f"else {display_asin_merge_reason_expr} end"
+            )
         display_support_days_expr = self._display_support_days_expr("r")
         sort_map = {
             "level": display_level_sort_expr,
@@ -2030,7 +2227,7 @@ class ReplenishmentDataService:
         query_params = self._with_display_level_params(params)
         query_params.update({"limit": safe_page_size, "offset": offset})
         with conn.cursor() as cursor:
-            cursor.execute(f"select count(*) as total from {self._role_source(params, int(period_metrics['period_days']))} role_rows where {filters}", params)
+            cursor.execute(f"select count(*) as total from {source} role_rows where {filters}", params)
             total = to_int((cursor.fetchone() or {}).get("total"))
             cursor.execute(
                 f"""
@@ -2043,6 +2240,7 @@ class ReplenishmentDataService:
                     seller_sku_adj,
                     max_sku,
                     daily_avg_sales,
+                    {regular_projection}
                     {display_product_daily_sales_expr} as category_daily_sales_30d,
                     {period_metrics["margin_col"]} as pprofit_ratio_30d,
                     {display_support_days_expr} as inventory_support_days,
@@ -2082,7 +2280,7 @@ class ReplenishmentDataService:
                     {display_asin_merge_reason_expr} as asin_merge_reason,
                     {period_metrics["category_expr"]} as abcd_category,
                     {period_metrics["margin_range_expr"]} as gp_margin_range
-                from {self._role_source(params, int(period_metrics['period_days']))} r
+                from {source} r
                 where {filters}
                 order by {sort_column} {direction}, replenish_qty desc, seller_sku_adj
                 limit %(limit)s offset %(offset)s
@@ -2141,8 +2339,9 @@ class ReplenishmentDataService:
         sort_column = sort_map.get(sort_field or "", "support_replenish_level_sort")
         direction = "desc" if str(sort_dir or "").lower() == "desc" else "asc"
         export_columns = columns or [col["name"] for col in self._export_columns(conn)]
+        amounts = self._snapshot_amounts("regular_rule_version" in export_columns, detail=True)
         select_columns = ",\n                    ".join(
-            self._export_select_expression(column, period_metrics) for column in export_columns
+            self._export_select_expression(column, period_metrics, amounts) for column in export_columns
         )
         with conn.cursor() as cursor:
             cursor.execute(
@@ -2167,7 +2366,9 @@ class ReplenishmentDataService:
                 row["moq_status"] = format_moq_status(row.get("moq_status"))
         return rows
 
-    def _export_select_expression(self, column: str, period_metrics: dict[str, str]) -> str:
+    def _export_select_expression(
+        self, column: str, period_metrics: dict[str, str], amounts: dict[str, str] | None = None,
+    ) -> str:
         if column == "role_daily_sales":
             return f"{period_metrics['daily_sales_expr']} as role_daily_sales"
         if column == "role_margin_rate":
@@ -2180,9 +2381,7 @@ class ReplenishmentDataService:
             "support_replenish_level": self._display_level_expr(),
             "support_replenish_level_sort": self._display_level_sort_expr(),
             "calculated_replenish_qty": self._calculated_replenish_qty_expr(),
-            "replenish_qty": self._detail_replenish_qty_expr(),
-            "replenish_box_qty": self._detail_replenish_box_qty_expr(),
-            "replenish_cost": self._detail_replenish_cost_expr(),
+            **(amounts or self._snapshot_amounts(False, detail=True)),
         }
         if column in display_columns:
             return f"{display_columns[column]} as {self._quote_identifier(column)}"
@@ -2401,7 +2600,12 @@ class ReplenishmentDataService:
             "store": row.get("seller_name_new"),
             "msku": row.get("seller_sku_adj"),
             "sku": row.get("max_sku"),
-            "daily_sales": round(to_float(row.get("daily_avg_sales")), 4),
+            "daily_sales": _daily_value(row.get("daily_avg_sales")),
+            "regular_route": row.get("regular_route"),
+            "regular_reason": row.get("regular_reason"),
+            "regular_rule_version": row.get("regular_rule_version"),
+            "regular_detail": _regular_detail(row.get("regular_detail")) if row.get("regular_rule_version") else None,
+            "sales_status": row.get("sales_status"),
             "category_daily_sales_30d": round(to_float(row["category_daily_sales_30d"]), 4) if row.get("category_daily_sales_30d") is not None else None,
             "profit_rate_30d": round(to_float(row["pprofit_ratio_30d"]), 6) if row.get("pprofit_ratio_30d") is not None else None,
             "support_days": (
@@ -2452,7 +2656,8 @@ class ReplenishmentDataService:
             "moq_status": row.get("moq_status") or "",
             "replenish_qty": round(to_float(row.get("replenish_qty")), 2),
             "box_qty": round(to_float(row.get("replenish_box_qty")), 2),
-            "cost": round(to_float(row.get("replenish_cost")), 2),
+            "cost": (None if row.get("regular_rule_version") and row.get("replenish_cost") is None
+                     else round(to_float(row.get("replenish_cost")), 2)),
             "follow_status": format_follow_status(row.get("fllow_flag")),
             "followed_status": format_yes_no_status(row.get("followed_flag")),
             "followed_by_count": to_int(row.get("followed_by_count")),

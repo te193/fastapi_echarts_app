@@ -572,8 +572,10 @@ select
     p.support_replenish_level as replenishment_level,
     p.support_replenish_level_sort as replenishment_level_sort,
     p.abcd_category as product_category,
-    coalesce(p.replenish_qty, 0) as replenishment_qty,
-    coalesce(p.replenish_cost, 0) as replenishment_value,
+    case when p.moq_status is not null then coalesce(p.executable_replenish_qty, 0)
+         else coalesce(p.replenish_qty, 0) end as replenishment_qty,
+    case when p.moq_status is not null then coalesce(p.executable_replenish_cost, 0)
+         else coalesce(p.replenish_cost, 0) end as replenishment_value,
     coalesce(r.purchase_plan_quantity, p.sc_quantity_purchase_plan, 0) as purchase_snapshot_plan_qty,
     coalesce(r.purchase_shipping_quantity, p.sc_quantity_purchase_shipping, 0) as purchase_snapshot_shipping_qty,
     case

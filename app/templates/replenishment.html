@@ -2,12 +2,26 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_layer_trial.css') }}?v=20261111a">
+<style>
+  #regularSummary:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin:0 0 16px; }
+  #regularSummary .segmented-tabs { display:flex; flex-wrap:wrap; margin:0; border-radius:14px; }
+  #regularSummary .regular-totals { display:flex; flex-wrap:wrap; flex-basis:100%; gap:8px 28px; }
+  #regularSummary small { flex-basis:100%; color:var(--muted); }
+  #regularSummary .regular-warning { color:#974600; }
+  #regularSummary button:hover:not(.active) { background:#fff; color:var(--ink); }
+  #regularDetail { padding:14px 16px; border:1px solid #bce1da; border-radius:12px; background:#f6fcfa; color:#22444c; font-size:13px; }
+  #regularDetail strong { color:#006960; font-size:15px; }
+  #regularDetail dl { display:grid; grid-template-columns:auto 1fr; gap:5px 16px; margin:10px 0 0; line-height:1.55; }
+  #regularDetail dt { color:#52667a; }
+  #regularDetail dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+  #levelTabs { flex-wrap:wrap; border-radius:16px; }
+</style>
 {% endblock %}
 
 {% block content %}
 <header class="hero hero-compact">
   <h1>&#34917;&#36135;&#35745;&#21010;</h1>
-  <p class="period-hint">需补货商品按FBA当前可售天数分层；补货量结合FBA、本地及海外仓库存计算。</p>
+  <p class="period-hint">按 FBA 当前可售天数分层。补货量结合 FBA、本地及海外仓库存计算。</p>
 </header>
 
 <section class="panel filters-panel">
@@ -33,7 +47,7 @@
       <div id="datePickerPanel" class="replenishment-date-panel" hidden></div>
     </div>
     <label class="filter-control">
-      <span>&#34917;&#36135;&#23618;&#32423;</span>
+      <span>补货层级 / 路径</span>
       <select id="levelSelect"></select>
     </label>
     <label class="filter-control">
@@ -62,7 +76,7 @@
       <input id="orderKeywordInput" type="search" placeholder="&#25628;&#32034; PP / PO / CR / QC / R / FBA / SP">
     </label>
     <label class="filter-control">
-      <span>&#38144;&#21806;&#35282;&#33394;</span>
+      <span>本链接销售角色</span>
       <select id="salesRoleSelect">
         <option value="all">&#20840;&#37096;&#38144;&#21806;&#35282;&#33394;</option>
         <option value="&#26126;&#26143;&#20135;&#21697;">&#26126;&#26143;&#20135;&#21697;</option>
@@ -86,6 +100,7 @@
   </div>
 
   <div id="summaryGrid" class="alert-stats-grid opportunity-stats-grid"></div>
+  <div id="regularSummary" aria-label="常规补货建议" hidden></div>
   <div id="layerVizGrid" class="replenishment-viz-grid"></div>
   <div id="levelTabs" class="segmented-tabs alert-type-tabs"></div>
 
@@ -233,7 +248,8 @@
     <button id="countryDrawerCloseBtn" class="ghost-button" type="button">&#20851;&#38381;</button>
   </div>
   <div class="drawer-content">
-    <div class="country-drawer-note">&#35813;&#26126;&#32454;&#20165;&#29992;&#20110;&#26597;&#30475;&#22269;&#23478;&#32463;&#33829;&#34920;&#29616;&#65292;&#19981;&#21442;&#19982;&#24211;&#23384;&#25903;&#25745;&#22825;&#25968;&#12289;&#34917;&#36135;&#23618;&#32423;&#25110;&#34917;&#36135;&#25968;&#37327;&#35745;&#31639;&#12290;</div>
+    <section id="regularDetail" aria-label="常规补货依据" hidden></section>
+    <div class="country-drawer-note">下方国家明细仅用于查看经营表现。切换查看周期不会改变补货日销、层级或数量。</div>
     <div id="countryPeriodTabs" class="country-period-tabs"></div>
     <div id="countrySummaryGrid" class="country-summary-grid"></div>
     <div id="countryMetricsWrap" class="country-metrics-wrap ag-grid-shell"></div>
@@ -261,6 +277,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261117advance1"></script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261117advance1-regular2"></script>
 <script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20260727stagefilters1"></script>
 {% endblock %}

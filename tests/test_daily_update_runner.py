@@ -48,6 +48,27 @@ def test_parse_args_keeps_all_etl_arguments():
     assert options.etl_args == ("--dry-run", "--biz-date", "2026-08-03")
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_legacy_regular_only_reaches_replenishment(tmp_path, legacy):
+    args = ["--dry-run", "--biz-date", "2026-12-21", "--snapshot-date=2026-12-22"]
+    if legacy:
+        args.insert(1, "--legacy-regular")
+    options = runner.parse_args(args)
+    commands = []
+    result = runner.run_daily_update(
+        project_root=tmp_path,
+        etl_args=options.etl_args,
+        dry_run=options.dry_run,
+        step_executor=_fake_executor(commands=commands),
+        emit=lambda message: None,
+    )
+    assert result.exit_code == 0
+    recipients = [c[2] for c in commands if "--legacy-regular" in c[3:]]
+    assert recipients == (["etl.replenishment_update"] if legacy else [])
+    assert next(c[3:] for c in commands if c[2] == "etl.replenishment_update") == tuple(args)
+    assert all("--dry-run" in c for c in commands)
+
+
 def test_load_dashboard_environment_uses_local_override_without_replacing_external_env(
     tmp_path,
     monkeypatch,
