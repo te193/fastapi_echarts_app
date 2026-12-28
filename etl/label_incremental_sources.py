@@ -24,6 +24,9 @@ from etl.label_local_sources import (
     source_table_ddl,
     validate_source_count,
 )
+from etl.product_row_delta import (
+    ProductDelta, row_hash_sql, stage_product_delta, supports_product_delta,
+)
 
 
 FINGERPRINT_VERSION = "sha256_partition_sums_v1"
@@ -48,10 +51,9 @@ def partition_expression(local_name: str) -> str:
 
 
 def fingerprint_sql(spec: SourceSpec, names: list[str], select_sql: str) -> str:
-    fields = ", ".join(quote(name) for name in names)
     # JSON preserves nulls, field boundaries and types; two independent 64-bit
     # sums plus count preserve duplicate multiplicity without depending on order.
-    row_hash = f"sha2(cast(json_array({fields}) as char character set utf8mb4),256)"
+    row_hash = row_hash_sql(names)
     # The shared product scan is large. Materialize its narrow per-row hash so
     # the optimizer does not inline and recompute JSON/SHA for both hash sums.
     hint = "/*+ NO_MERGE(hashed) */ " if spec.local_name == "dashboard_label_source_performance" else ""
@@ -265,7 +267,7 @@ def _index_contract(indexes, names) -> dict:
     }
 
 
-def validate_local_table(conn, schema, spec, columns, indexes, old) -> None:
+def validate_local_table(conn, schema, spec, columns, indexes, old) -> dict:
     local_columns, local_indexes = read_metadata(
         conn, SourceSpec(schema, spec.local_name, spec.local_name)
     )
@@ -289,6 +291,7 @@ def validate_local_table(conn, schema, spec, columns, indexes, old) -> None:
         )
         if int(cursor.fetchone()["n"]) != int(old["rows"]):
             raise RuntimeError("local source row count mismatch; use explicit full sync")
+    return actual
 
 
 def validate_control_tables(conn, schema) -> None:
@@ -375,6 +378,17 @@ def publish_incremental(target, schema, previous, result, replacements) -> None:
                 raise RuntimeError("input batch changed during incremental sync")
             for spec, names, keys, stage, columns in replacements:
                 live = f"{quote(schema)}.{quote(spec.local_name)}"
+                if isinstance(stage, ProductDelta):
+                    stage.apply(cursor, live, names)
+                    # Verify the complete changed days, including untouched records.
+                    # Any mismatch rolls back the patch, ledger and generation together.
+                    expected = next(item["partitions"] for item in result["sources"]
+                                    if item["local_name"] == spec.local_name)
+                    actual = read_fingerprints(
+                        target, spec, names, f"select * from {live} where start_date in %s", (keys,)
+                    )
+                    validate_delta(expected, actual, keys)
+                    continue
                 predicate, params = partition_filter(spec, keys, columns)
                 cursor.execute(
                     f"delete from {live} where {predicate}", params,
@@ -400,6 +414,11 @@ def publish_incremental(target, schema, previous, result, replacements) -> None:
     except Exception:
         target.rollback()
         raise
+    finally:
+        for _, _, _, stage, _ in replacements:
+            if isinstance(stage, ProductDelta):
+                with suppress(Exception):
+                    stage.drop(target)
 
 
 def stage_source(source, target, schema, spec, old, raw_date, progress, *, allow_shared=True):
@@ -411,7 +430,7 @@ def stage_source(source, target, schema, spec, old, raw_date, progress, *, allow
         columns = project_columns(spec.reference, metadata, indexes)
     names = [row["column_name"] for row in columns]
     validate_source_contract(spec, old, names)
-    validate_local_table(target, schema, spec, columns, indexes, old)
+    local_indexes = validate_local_table(target, schema, spec, columns, indexes, old)
     if spec.local_name == "dashboard_label_source_performance":
         from etl.shared_product_inputs import run_id, can_reuse, read_shared_item
         if run_id() and allow_shared:
@@ -441,16 +460,32 @@ def stage_source(source, target, schema, spec, old, raw_date, progress, *, allow
     else:
         progress({"stage": "source_adopt_local", "local_name": spec.local_name})
     keys = changed_partitions(local, remote)
+    by_key = supports_product_delta(spec, columns, keys, _index_contract(indexes, names), local_indexes)
+    candidates = sum(remote[k]["rows"] for k in keys if k in remote)
     progress({
         "stage": "source_partition_plan", "local_name": spec.local_name,
-        "changed_partitions": len(keys),
-        "planned_transfer_rows": sum(remote[k]["rows"] for k in keys if k in remote),
+        "changed_partitions": len(keys), "candidate_rows": candidates,
+        **({} if by_key else {"planned_transfer_rows": candidates}),
     })
     replacement, count = None, 0
+    details = {}
     if keys:
-        stage, count = stage_delta(
-            source, target, schema, spec, columns, keys, remote, raw_date, progress
-        )
+        stage = None
+        if by_key:
+            stage = stage_product_delta(
+                source, target, schema, spec, names, keys, remote, local, progress
+            )
+            if stage is None:
+                progress({"stage": "source_row_fallback", "local_name": spec.local_name,
+                          "reason": "noncanonical product dates"})
+        if stage is None:
+            stage, count = stage_delta(
+                source, target, schema, spec, columns, keys, remote, raw_date, progress
+            )
+        else:
+            count = stage.transferred_rows
+            details = {"inserted_rows": stage.inserted_rows, "updated_rows": stage.updated_rows,
+                       "deleted_rows": stage.deleted_rows}
         replacement = (spec, names, keys, stage, columns)
     item = {
         **old, "rows": total, "partitions": remote,
@@ -465,7 +500,7 @@ def stage_source(source, target, schema, spec, old, raw_date, progress, *, allow
         "stage": "source_incremental_complete", "source": spec.reference,
         "local_name": spec.local_name, "rows": total,
         "transferred_rows": count, "changed_partitions": len(keys),
-        "retained_rows": sum(p["rows"] for k, p in local.items() if k not in keys),
+        "retained_rows": total - count, **details,
         "seconds": round(monotonic() - started, 3),
         "remote_fingerprint_seconds": round(remote_seconds, 3),
         "local_fingerprint_seconds": round(local_seconds, 3),
@@ -574,6 +609,8 @@ def sync_incremental_sources(source, target, schema, batch_id, previous, *, prog
         }
         publish_incremental(target, schema, previous, result, replacements)
         for _, _, _, stage, _ in replacements:
+            if isinstance(stage, ProductDelta):
+                continue  # Session-local tables are cleaned by the publisher.
             try:
                 with target.cursor() as cursor:
                     cursor.execute(f"drop table {stage}")

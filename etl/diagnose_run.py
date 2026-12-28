@@ -19,6 +19,9 @@ STEPS = frozenset(('source_preflight', 'dashboard', 'replenishment', 'replenishm
     'stockout_historical_operating', 'return_strategy', 'label_analysis'))
 EVENTS = {'step_result': ('rows',), 'scope_ready': ('done', 'total'),
     'traffic_block': ('objects',), 'source_delta_copy': ('rows',), 'source_progress': ('rows',),
+    'source_partition_plan': ('changed_partitions', 'candidate_rows'),
+    'source_partition_reconciled': ('done', 'total'),
+    'shared_product_ready': ('rows', 'transferred_rows'),
     'source_incremental_complete': ('rows', 'transferred_rows'),
     'calculate_complete': ('fact_rows', 'evidence_rows'), 'calculate_step_complete': ()}
 

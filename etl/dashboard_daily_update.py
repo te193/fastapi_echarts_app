@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -4065,6 +4066,11 @@ def test_connections() -> None:
         target_conn.close()
 
 
+def print_product_progress(event: dict) -> None:
+    """Use the runner's JSON event protocol, one complete record per line."""
+    print(json.dumps(event, ensure_ascii=False, allow_nan=False), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run dashboard daily ETL.")
     parser.add_argument("--biz-date", help="Business date to load, format YYYY-MM-DD. Default: yesterday.")
@@ -4132,7 +4138,7 @@ def main() -> None:
             from etl.shared_product_inputs import run_id, prepare_shared_product
             if run_id():
                 prepare_shared_product(source_conn, target_conn, schemas,
-                                       progress=lambda row: print(row, flush=True))
+                                       progress=print_product_progress)
         resolve_product_load_mode(
             target_conn,
             schemas,

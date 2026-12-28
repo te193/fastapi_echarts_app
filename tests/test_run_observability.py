@@ -192,3 +192,35 @@ def test_expected_peak_is_explicit_config_not_a_fabricated_row_estimate(tmp_path
     observer.tick(force=True)
     assert snapshot(observer)['disks']['database']['required_capacity_bytes'] == 28*1024**3
     assert any('disk_budget' in warning for warning in warnings)
+
+
+def test_shared_product_events_are_json_and_reset_only_real_progress(tmp_path, capsys):
+    from etl import dashboard_daily_update as dashboard
+    from etl.diagnose_run import _business
+
+    warnings = []
+    _, observer, clock = make_observer(tmp_path, warning_sink=warnings.append)
+    events = [
+        {"stage": "source_partition_plan", "changed_partitions": 61, "candidate_rows": 2208491},
+        {"stage": "source_delta_copy", "rows": 5000},
+        {"stage": "source_delta_copy", "rows": 10000},
+        {"stage": "source_partition_reconciled", "done": 1, "total": 61},
+        {"stage": "source_incremental_complete", "rows": 8917982, "transferred_rows": 10000},
+        {"stage": "shared_product_ready", "rows": 8917982, "transferred_rows": 10000, "upgraded": False},
+    ]
+    for event in events:
+        clock.value += 20
+        dashboard.print_product_progress({**event, "source": "dwd.table", "run_id": "not-for-snapshot"})
+        line = capsys.readouterr().out.strip()
+        assert json.loads(line)["stage"] == event["stage"]
+        observer.record_output("labels", line)
+        observer.tick(force=True)
+        activity = snapshot(observer)["steps"]["labels"]
+        assert activity["seconds_without_business_progress"] == 0
+        assert _business(activity["business_progress"])["event"] == event["stage"]
+        assert "not-for-snapshot" not in str(activity)
+    assert not any("no_progress" in w for w in warnings)
+    clock.value += 35
+    observer.record_output("labels", line)
+    observer.tick(force=True)
+    assert any("no_progress" in w for w in warnings)

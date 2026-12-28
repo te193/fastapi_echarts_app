@@ -201,7 +201,9 @@ def build_step_command(step: EtlStep, args: Sequence[str], python_executable: st
         'return_strategy': (('--biz-date',), ('--dry-run',)),
         'label_analysis': ((), ('--dry-run',)),
     }
-    if step.key in profiles:
+    if step.key == 'source_preflight':
+        selected = list(args)  # Include the replenishment mode for its source checks.
+    elif step.key in profiles:
         selected = _select_arguments(args, *profiles[step.key])
     else:
         selected = [arg for arg in args if arg != '--legacy-regular']

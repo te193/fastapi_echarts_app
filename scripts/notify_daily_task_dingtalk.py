@@ -115,6 +115,9 @@ def _extract_failure_reason_lines(
     )
     if missing_match:
         detail = missing_match.group(1).replace("required_date=", "目标日期=").replace("rows=", "记录数=")
+        detail = detail.replace("regular_sales_role_source", "补货销售角色（dws_datasync.dws_标签表汇总）")
+        detail = detail.replace("dws_product_operation_status_daily", "运营状态快照（dws_product_operation_status_daily）")
+        detail = detail.replace("dws_product_new_product_purchase_advice", "新品采购建议（dws_product_new_product_purchase_advice）")
         return [
             f"- 远端源数据未齐：{detail}。",
             "- 建议：补齐目标日期的远端数据后，再启动今天的 ETL。",

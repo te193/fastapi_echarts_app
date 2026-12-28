@@ -49,7 +49,7 @@ def test_parse_args_keeps_all_etl_arguments():
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_legacy_regular_only_reaches_replenishment(tmp_path, legacy):
+def test_legacy_regular_only_reaches_replenishment_and_its_preflight(tmp_path, legacy):
     args = ["--dry-run", "--biz-date", "2026-12-21", "--snapshot-date=2026-12-22"]
     if legacy:
         args.insert(1, "--legacy-regular")
@@ -64,7 +64,7 @@ def test_legacy_regular_only_reaches_replenishment(tmp_path, legacy):
     )
     assert result.exit_code == 0
     recipients = [c[2] for c in commands if "--legacy-regular" in c[3:]]
-    assert recipients == (["etl.replenishment_update"] if legacy else [])
+    assert recipients == (["etl.dashboard_source_preflight", "etl.replenishment_update"] if legacy else [])
     assert next(c[3:] for c in commands if c[2] == "etl.replenishment_update") == tuple(args)
     assert all("--dry-run" in c for c in commands)
 

@@ -17,6 +17,10 @@ from etl.replenishment_advance import schema_name
 RULE_VERSION = "regular_nonpeak_v1"
 PERIODS = (90, 180, 365)
 LINK_FIELDS = ("country_category", "seller_name_new", "seller_sku_adj")
+LABEL_SOURCE_SQL = """from dws_datasync.dws_标签表汇总
+where data_date={biz_date} and entity_type='sales_key'
+  and label_period in ('90d','180d','365d') and label_id in (101,102,103,104)
+"""
 LABEL_SQL = """
 select country_category, store as seller_name_new, msku as seller_sku_adj,
        label_period, label_id,
@@ -24,10 +28,7 @@ select country_category, store as seller_name_new, msku as seller_sku_adj,
        json_unquote(json_extract(evidence_json,'$.metrics.period_sales_qty')) as qty,
        json_unquote(json_extract(evidence_json,'$.metrics.sales_amount')) as amount,
        json_unquote(json_extract(evidence_json,'$.metrics.tag_gross_profit')) as profit
-from dws_datasync.dws_标签表汇总
-where data_date=%s and entity_type='sales_key'
-  and label_period in ('90d','180d','365d') and label_id in (101,102,103,104)
-"""
+""" + LABEL_SOURCE_SQL.format(biz_date="%s")
 
 
 def _key(row):

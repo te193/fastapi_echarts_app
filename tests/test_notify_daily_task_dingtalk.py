@@ -598,3 +598,25 @@ def test_build_failure_markdown_uses_failed_stage_stderr(tmp_path):
     assert "商品表现：已更新到 6月23日" in text
     assert "处理建议" in text
     assert "结果明细" not in text
+
+
+@pytest.mark.parametrize("table,label", [
+    ("dws_product_operation_status_daily", "运营状态快照"),
+    ("dws_product_new_product_purchase_advice", "新品采购建议"),
+])
+def test_replenishment_source_alert_includes_business_label_table_and_date(table, label):
+    message = notifier._extract_failure_reason_lines([
+        "Remote source preflight failed: biz_date=2026-12-24 snapshot_date=2026-12-25; "
+        f"{table} required_date=2026-12-24 rows=0"
+    ])[0]
+    assert f"{label}（{table}）" in message
+    assert "目标日期=2026-12-24" in message and "记录数=0" in message
+
+
+def test_missing_regular_role_alert_preserves_periods_date_and_source():
+    message = notifier._extract_failure_reason_lines([
+        "Remote source preflight failed: biz_date=2026-12-27 snapshot_date=2026-12-28; "
+        "regular_sales_role_source required_date=2026-12-27 就绪周期=1/3 缺失周期=180天,365天"
+    ])[0]
+    assert "补货销售角色" in message and "dws_标签表汇总" in message
+    assert "目标日期=2026-12-27" in message and "缺失周期=180天,365天" in message
