@@ -199,6 +199,13 @@
   };
   var elements = {};
   var meta = null;
+  var publishedBatch = "";
+  var batchReady = false;
+  var requestReplenishmentExport;
+
+  function batchError(error) {
+    return error.status === 409 ? "补货数据已更新，请刷新列表后重试。" : text.loadFailed;
+  }
   var openMsku = query.get("detail") || "";
   var token = 0;
   var datePickerMonth = null;
@@ -332,7 +339,7 @@
       render();
     });
     elements.exportReplenishmentBtn.addEventListener("click", exportReplenishment);
-    elements.exportNoticeClose.addEventListener("click", dismissExportNotice);
+    requestReplenishmentExport = window.createReplenishmentExport(elements, exportReplenishment, render);
     elements.tableWrap.addEventListener("click", function (event) {
       var copyButton = event.target.closest("[data-replenishment-copy]");
       if (copyButton) {
@@ -389,6 +396,11 @@
 
   function render() {
     var current = ++token;
+    batchReady = false;
+    if (countryDrawer.open) closeCountryDrawer();
+    if (flowDrawer.open) closeFlowDrawer();
+    elements.exportReplenishmentBtn.dataset.listLoading = "true";
+    elements.exportReplenishmentBtn.disabled = true;
     writeQuery();
     elements.tableWrap.innerHTML = '<div class="empty-state compact">' + text.loading + '</div>';
     app.apiGet("/api/replenishment", state, state.page_size === 0 ? {timeoutMs: 120000} : {}).then(function (payload) {
@@ -405,6 +417,7 @@
         return;
       }
       if (!state.snapshot_date && payload.snapshot_date) state.snapshot_date = payload.snapshot_date;
+      publishedBatch = payload.batch_id || "";
       populateFilters();
       syncControls();
       renderHeader(payload);
@@ -414,6 +427,10 @@
       renderTabs(payload);
       renderTable(payload);
       renderPagination(payload);
+      batchReady = true;
+      var exportButton = elements.exportReplenishmentBtn;
+      delete exportButton.dataset.listLoading;
+      exportButton.disabled = ["waiting", "writing", "done"].includes(exportButton.dataset.state);
       if (openMsku) {
         var matches = (payload.items || []).filter(function (row) { return row.msku === openMsku; });
         if (matches.length === 1) openCountryDrawer(matches[0]);
@@ -449,6 +466,13 @@
 
   function renderHeader(payload) {
     elements.periodHint.textContent = payload.snapshot_date ? text.replenishDate + payload.snapshot_date : text.noResult;
+    if (payload.published_at) elements.periodHint.textContent += " · 发布于 " + payload.published_at.replace("T", " ").slice(0, 16);
+    if (payload.show_update_link || !payload.snapshot_date) {
+      var progressLink = document.createElement("a");
+      progressLink.href = "/etl-monitor";
+      progressLink.textContent = payload.snapshot_date ? "今日尚未发布，查看更新进度 ↗" : "查看更新进度 ↗";
+      elements.periodHint.append(" · ", progressLink);
+    }
   }
 
   function renderSummary(payload) {
@@ -737,6 +761,7 @@
   }
 
   function openLevelFlowDrawer(level, flowType) {
+    if (!batchReady) return;
     flowDrawer.open = true;
     flowDrawer.level = level || "all";
     flowDrawer.flow_type = flowType || "all";
@@ -766,8 +791,10 @@
   function fetchLevelFlow() {
     var level = flowDrawer.level;
     var flowType = flowDrawer.flow_type;
+    var request = flowDrawer.request = (flowDrawer.request || 0) + 1;
     app.apiGet("/api/replenishment/level-flow", {
       snapshot_date: state.snapshot_date,
+      batch_id: publishedBatch,
       level: level,
       flow_type: flowType,
       category: state.category,
@@ -776,11 +803,12 @@
       keyword: state.keyword,
       category_period_days: state.category_period_days
     }).then(function (payload) {
-      if (!flowDrawer.open || flowDrawer.level !== level || flowDrawer.flow_type !== flowType) return;
+      if (!flowDrawer.open || request !== flowDrawer.request) return;
       renderFlowDrawer(payload);
     }).catch(function (error) {
-      console.error(error);
-      elements.flowDetailWrap.innerHTML = '<div class="empty-state compact">' + text.loadFailed + '</div>';
+      if (!flowDrawer.open || request !== flowDrawer.request) return;
+      if (error.status !== 409) console.error(error);
+      elements.flowDetailWrap.innerHTML = '<div class="empty-state compact">' + batchError(error) + '</div>';
     });
   }
 
@@ -1092,7 +1120,9 @@
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
         { headerName: "库容预警", field: "capacity_status_label", width: 240, sortable: false, tooltipField: "capacity_tooltip", tooltipComponent: CapacityTooltip, headerTooltip: "自动匹配商品仓储类型，比较本行和店铺同类型的全量补货体积与剩余库容。悬停查看体积、剩余及超出量；只预警，不改补货数量。", cellRenderer: renderDashCell },
-        { headerName: text.countryPerformance, field: "country_summary", width: 188, cellRenderer: renderCountrySummaryCell },
+        { headerName: text.countryPerformance, field: "country_summary", width: 188,
+          valueFormatter: function (params) { return countryPerformanceLabel(params.value); },
+          cellRenderer: renderCountrySummaryCell },
         { headerName: text.listingTags, field: "listing_tags", width: 190, minWidth: 150, maxWidth: 260, sort: colSort("listing_tags"), tooltipField: "listing_tags", cellClass: "ag-truncate-column listing-tags-column", cellRenderer: renderDashCell },
         { headerName: text.productTags, field: "product_tags", width: 190, minWidth: 150, maxWidth: 260, sortable: false, tooltipField: "product_tags", headerTooltip: "本地产品当前标签，历史补货结果也展示当前标签", cellClass: "ag-truncate-column listing-tags-column", cellRenderer: renderDashCell },
         numberColumn(text.dailySales, "daily_sales", 120, 2),
@@ -1184,12 +1214,16 @@
   };
   CapacityTooltip.prototype.getGui = function () { return this.element; };
 
+  function countryPerformanceLabel(summary) {
+    var count = Number((summary || {}).country_count || 0);
+    return count ? (summary.top_countries || ("国家 " + count + " 个")) : "查看明细";
+  }
+
   function renderCountrySummaryCell(params) {
     var data = params.data || {};
     var summary = data.country_summary || {};
     var countryCount = Number(summary.country_count || 0);
-    var top = summary.top_countries || "";
-    var label = countryCount ? (top || ("\u56fd\u5bb6 " + countryCount + " \u4e2a")) : "\u67e5\u770b\u660e\u7ec6";
+    var label = countryPerformanceLabel(summary);
     var key = countryRowKey(data);
     var hint = countryCount ? "30天销量最高" : "点击查看 7/14/30/90 天";
     if (data.regular_rule_version) hint = countryCount ? "30天销量最高 · 查看补货依据" : "查看补货依据与国家明细";
@@ -1233,6 +1267,7 @@
   }
 
   function openCountryDrawer(row) {
+    if (!batchReady) return;
     countryDrawer.previousFocus = document.activeElement;
     countryDrawer.loaded = false;
     countryDrawer.open = true;
@@ -1276,6 +1311,7 @@
     elements.countryMetricsWrap.innerHTML = '<div class="empty-state compact">' + text.loading + '</div>';
     app.apiGet("/api/replenishment/country-metrics", {
       snapshot_date: state.snapshot_date,
+      batch_id: publishedBatch,
       site: row.country,
       store: row.store,
       msku: row.msku,
@@ -1289,8 +1325,8 @@
     }).catch(function (error) {
       if (countryDrawer.row !== row || request !== countryDrawer.request) return;
       countryDrawer.loaded = false;
-      console.error(error);
-      elements.countryMetricsWrap.innerHTML = '<div class="empty-state compact">' + text.loadFailed + '</div>';
+      if (error.status !== 409) console.error(error);
+      elements.countryMetricsWrap.innerHTML = '<div class="empty-state compact">' + batchError(error) + '</div>';
     });
   }
 
@@ -1519,159 +1555,15 @@
     render();
   }
 
-  var exportDismissTimer;
-
-  function dismissExportNotice() {
-    clearTimeout(exportDismissTimer);
-    elements.exportNotice.hidden = true;
-    var link = elements.exportDownload;
-    if (link.hasAttribute("href")) {
-      var url = link.href;
-      link.removeAttribute("href");
-      // A just-started download may still be consuming the object URL.
-      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
-    }
-    elements.exportRetry.onclick = null;
-  }
-
-  function showExportNotice(status, title, detail) {
-    elements.exportNotice.dataset.state = status;
-    elements.exportNotice.hidden = false;
-    elements.exportNoticeTitle.textContent = title;
-    elements.exportNoticeDetail.textContent = detail;
-    elements.exportDownload.hidden = status !== "success";
-    elements.exportRetry.hidden = status !== "error";
-  }
-
   function exportReplenishment() {
+    if (!batchReady) return;
     var params = new URLSearchParams();
+    if (publishedBatch) params.set("batch_id", publishedBatch);
     ["snapshot_date", "level", "category", "decision_path", "category_period_days", "site", "store", "keyword", "moq_status", "sort_field", "sort_dir"].forEach(function (key) {
       var value = state[key];
       if (value !== undefined && value !== null && value !== "" && value !== "all") params.set(key, value);
     });
     return requestReplenishmentExport(params);
-  }
-
-  function setExportButton(status, label, percent, rows) {
-    var button = elements.exportReplenishmentBtn;
-    var busy = status === "waiting" || status === "writing";
-    button.disabled = busy || status === "done";
-    button.dataset.state = status;
-    button.setAttribute("aria-busy", String(busy));
-    button.style.setProperty("--export-progress", (percent || 0) + "%");
-    var count = Number.isInteger(rows) ? " " + rows.toLocaleString("zh-CN") + " 行" : "";
-    if (elements.exportLabel.textContent === label + count) return;
-    elements.exportLabel.textContent = label;
-    if (count) {
-      var detail = document.createElement("small");
-      detail.textContent = count;
-      elements.exportLabel.appendChild(detail);
-    }
-  }
-
-  function showExportProgress(info) {
-    var rows = info.rows, total = info.total;
-    if (info.stage === "writing" && Number.isInteger(total) && total > 0 &&
-        Number.isInteger(rows) && rows >= 0 && rows < total) {
-      var percent = Math.floor(rows * 100 / total);
-      setExportButton("writing", "导出中 " + percent + "%", percent, rows);
-    } else if (info.stage === "packing" || (info.stage === "writing" && rows === total)) {
-      setExportButton("waiting", "正在打包", 0, total);
-    } else if (info.stage === "preparing") {
-      setExportButton("waiting", "正在整理分表…");
-    } else {
-      setExportButton("waiting", info.stage === "querying" ? "正在查询数据…" : "正在生成明细…");
-    }
-  }
-
-  function watchExportProgress(headers) {
-    var observer = new AbortController();
-    var timer = setTimeout(poll, 600);
-    async function poll() {
-      var info;
-      try {
-        var result = await fetch("/api/replenishment/export/progress", {
-          cache: "no-store", headers: headers, signal: observer.signal
-        });
-        if (result.ok) info = await result.json();
-      } catch (ignore) {
-        // Progress is optional. A failed poll must not interrupt the file request.
-      }
-      if (observer.signal.aborted) return;
-      showExportProgress(info || {});
-      timer = setTimeout(poll, 800);
-    }
-    return function () {
-      clearTimeout(timer);
-      observer.abort();
-    };
-  }
-
-  async function exportErrorMessage(response) {
-    var fallback = "服务器返回 " + response.status + "，请稍后重试。";
-    var type = response.headers.get("Content-Type") || "";
-    try {
-      var detail;
-      if (type.includes("json")) {
-        var data = await response.json();
-        detail = data.detail || data.message;
-        if (Array.isArray(detail)) detail = detail.map(function (item) { return item.msg; }).join("，");
-      } else if (type.includes("text/plain")) {
-        detail = await response.text();
-      }
-      if (typeof detail === "string" && detail.trim()) return detail.trim().slice(0, 180);
-    } catch (ignore) {}
-    return fallback;
-  }
-
-  async function requestReplenishmentExport(params) {
-    if (elements.exportReplenishmentBtn.disabled) return;
-    dismissExportNotice();
-    setExportButton("waiting", "正在查询数据…");
-    var controller = new AbortController();
-    var timeout = setTimeout(function () { controller.abort(); }, 300000);
-    var stopProgress;
-    var failure = "请检查网络连接后重试。";
-    try {
-      var id = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
-        return byte.toString(16).padStart(2, "0");
-      }).join("");
-      var headers = {"X-Export-Id": id};
-      stopProgress = watchExportProgress(headers);
-      var response = await fetch("/api/replenishment/export?" + params.toString(), {
-        cache: "no-store", headers: headers, signal: controller.signal
-      });
-      stopProgress();
-      if (!response.ok) {
-        failure = await exportErrorMessage(response);
-        throw new Error("Export HTTP " + response.status);
-      }
-      setExportButton("waiting", "正在接收文件…");
-      var file = await response.blob();
-      if (!file.size || !file.type.includes("spreadsheetml.sheet")) {
-        failure = "未收到有效的 Excel 文件，请重试。";
-        throw new Error("Invalid export response");
-      }
-      var disposition = response.headers.get("Content-Disposition") || "";
-      var match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-      var link = elements.exportDownload;
-      link.download = match ? decodeURIComponent(match[1]) : "replenishment.xlsx";
-      link.href = URL.createObjectURL(file);
-      link.click();
-      var count = response.headers.get("X-Export-Rows");
-      setExportButton("done", "✓ 已导出", 100, /^\d+$/.test(count) ? Number(count) : null);
-      showExportNotice("success", "已发起下载", link.download);
-      exportDismissTimer = setTimeout(dismissExportNotice, 2000);
-      setTimeout(function () { setExportButton("idle", "导出明细"); }, 2000);
-    } catch (error) {
-      if (controller.signal.aborted) failure = "等待超过 5 分钟，请稍后重试或缩小筛选范围。";
-      setExportButton("failed", "导出失败，点击重试");
-      showExportNotice("error", "补货明细导出失败", failure);
-      elements.exportRetry.onclick = function () { requestReplenishmentExport(params); };
-    } finally {
-      if (stopProgress) stopProgress();
-      clearTimeout(timeout);
-    }
   }
 
   function handleGridFilterChanged(event) {

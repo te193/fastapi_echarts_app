@@ -3112,6 +3112,8 @@ span.flatpickr-weekday {
   --ag-foreground-color: #10233d;
   --ag-secondary-foreground-color: #526783;
   --ag-header-background-color: #f3f7fc;
+  /* The legacy Quartz theme omits the AG Grid 37 auto-height default. */
+  --ag-auto-height-max-body-height: none;
   --ag-header-foreground-color: #526783;
   --ag-border-color: #e4edf7;
   --ag-row-border-color: #e8eff7;

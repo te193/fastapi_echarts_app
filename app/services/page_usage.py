@@ -7,6 +7,8 @@ import sqlite3
 import threading
 from uuid import UUID
 
+from dashboard_core.runtime import state_root
+
 
 SHANGHAI = timezone(timedelta(hours=8))
 PAGE_REGISTRY = (
@@ -28,6 +30,7 @@ PAGE_REGISTRY = (
     {'page_id': 'replenishment_tracking', 'name': '补货追踪', 'path': '/replenishment-tracking', 'group': '库存补货'},
     {'page_id': 'return_goods', 'name': '返场品', 'path': '/return-goods', 'group': '库存补货'},
     {'page_id': 'return_goods_strategy', 'name': '返场品运营策略', 'path': '/return-goods-strategy', 'group': '库存补货'},
+    {'page_id': 'etl_monitor', 'name': 'ETL 运行监控', 'path': '/etl-monitor', 'group': '使用情况'},
     {'page_id': 'page_usage', 'name': '页面使用统计', 'path': '/page-usage', 'group': '使用情况'},
 )
 PAGE_IDS = frozenset(page['page_id'] for page in PAGE_REGISTRY)
@@ -36,7 +39,7 @@ PAGE_IDS = frozenset(page['page_id'] for page in PAGE_REGISTRY)
 class PageUsageService:
     def __init__(self, path=None, *, now=None):
         self.path = Path(path or os.getenv('DASHBOARD_USAGE_DB_PATH') or
-                         Path(__file__).resolve().parents[2] / 'data' / 'page_usage.sqlite3')
+                         state_root(Path(__file__).resolve().parents[2]) / 'data' / 'page_usage.sqlite3')
         self.now = now or (lambda: datetime.now(SHANGHAI))
         self._initialized = False
         self._initialize_lock = threading.Lock()

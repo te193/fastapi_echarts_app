@@ -3,8 +3,8 @@
 import argparse
 from datetime import date, datetime, timedelta
 
-from etl.dashboard_daily_update import connect_source, connect_target, parse_day
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import connect_source, connect_target, parse_day
+from dashboard_core.database import apply_database_ini_env
 
 
 TRACKING_WINDOWS = (7, 14, 30)

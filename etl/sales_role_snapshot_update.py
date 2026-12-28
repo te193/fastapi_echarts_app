@@ -1,8 +1,7 @@
 import argparse
 from datetime import date, datetime, timedelta
 
-from etl.dashboard_daily_update import build_schema_config, connect_target, render_sql
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import apply_database_ini_env, build_schema_config, connect_target, render_sql
 
 
 DEFAULT_PERIODS = (3, 7, 14, 30, 90)
@@ -286,16 +285,21 @@ def main() -> None:
     schemas = build_schema_config()
     periods = parse_periods(args.periods)
 
-    conn = connect_target()
+    # The default cutoff depends on the product ETL, which itself does not run in a dry run.
+    conn = None if args.dry_run else connect_target()
     try:
-        period_end = parse_day(args.period_end) if args.period_end else latest_product_date(conn, schemas)
-        snapshot_date = parse_day(args.snapshot_date) if args.snapshot_date else period_end + timedelta(days=1)
+        period_end = parse_day(args.period_end) if args.period_end else (
+            latest_product_date(conn, schemas) if conn is not None else None
+        )
+        snapshot_date = parse_day(args.snapshot_date) if args.snapshot_date else (
+            period_end + timedelta(days=1) if period_end else None
+        )
         print("Sales role snapshot ETL plan")
         print(f"  target_schema : {schemas.target_schema}")
         print(f"  source_table  : {schemas.target_schema}.dashboard_product_performance_daily")
         print(f"  target_table  : {schemas.target_schema}.dashboard_sales_role_period_snapshot")
-        print(f"  snapshot_date : {snapshot_date}")
-        print(f"  period_end    : {period_end}")
+        print(f"  snapshot_date : {snapshot_date or 'period_end + 1 day'}")
+        print(f"  period_end    : {period_end or 'latest product daily date'}")
         print(f"  periods       : {', '.join(f'{days}d' for days in periods)}")
 
         if args.dry_run:
@@ -310,7 +314,8 @@ def main() -> None:
             affected = refresh_period(conn, schemas, params)
             print(f"[success] {params['period_code']}: {params['period_start']} ~ {params['period_end']}, rows={affected}")
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 if __name__ == "__main__":

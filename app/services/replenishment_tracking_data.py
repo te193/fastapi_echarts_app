@@ -8,8 +8,8 @@ from typing import Any
 
 import pymysql
 
-from etl.replenishment_update import apply_database_ini_env
-from etl.replenishment_roles import replenishment_source_sql, role_case
+from dashboard_core.database import apply_database_ini_env
+from dashboard_core.replenishment_roles import replenishment_source_sql, role_case
 
 
 LEVEL_ALL = "全部"

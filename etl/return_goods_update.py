@@ -7,8 +7,8 @@ from typing import Any, Iterable
 
 import pymysql
 
-from etl.dashboard_daily_update import build_schema_config, connect_target, render_sql
-from etl.replenishment_update import apply_database_ini_env, parse_day
+from dashboard_core.database import build_schema_config, connect_target, render_sql
+from dashboard_core.database import apply_database_ini_env, parse_day
 
 
 DEFAULT_LOOKBACK_DAYS = 180

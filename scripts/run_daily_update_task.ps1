@@ -49,10 +49,15 @@ Disable-CurrentConsoleQuickEdit
 
 $ProjectRoot = Get-DashboardProjectRoot
 $PythonExe = Get-DashboardPython
+$Published = Test-Path -LiteralPath (Join-Path $ProjectRoot ".dashboard-releases\active.json")
+if ($Published) {
+    . "$PSScriptRoot\dashboard_runtime.ps1"
+    $ProjectRoot = Select-DashboardRuntime -Root $ProjectRoot -Interpreter $PythonExe
+}
 
-# The scheduled entry uses the bounded Python scheduler by default. Keep the
-# original serial chain available for recovery and comparison with --serial.
-if ($args -notcontains "--serial") {
+# A published runtime always uses the same scheduler, including --serial.
+# Unpackaged checkouts retain the legacy PowerShell serial entry.
+if ($Published -or $args -notcontains "--serial") {
     Set-Location $ProjectRoot
     $PreviousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"

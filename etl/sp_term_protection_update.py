@@ -10,8 +10,8 @@ import pymysql
 from pymysql.cursors import DictCursor
 
 from app.services.sp_term_protection import build_protection_context_rows
-from etl.dashboard_daily_update import connect_source
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import connect_source
+from dashboard_core.database import apply_database_ini_env
 
 
 SOURCE_QUERIES = {

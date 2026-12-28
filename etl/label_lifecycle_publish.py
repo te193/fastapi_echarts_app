@@ -4,8 +4,8 @@ from datetime import timedelta
 import json
 from uuid import uuid4
 
-from etl.dashboard_daily_update import build_schema_config, connect_target
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import build_schema_config, connect_target
+from dashboard_core.database import apply_database_ini_env
 from etl.label_local_generation import load_inputs, emit, LabelGenerationBusyError
 from etl.label_lifecycle_completion import VERSION, complete_day, validate_extension_ids
 from etl.label_operation_completion import complete_operations

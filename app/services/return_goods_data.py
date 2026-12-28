@@ -8,7 +8,7 @@ import pymysql
 
 from app.dashboard_update_policy import DECEMBER_FREEZE
 
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import apply_database_ini_env
 
 SALES_ROLES = [("problem", "问题产品"), ("dog", "瘦狗产品"), ("potential", "潜力产品"), ("star", "明星产品")]
 STATUS_COLUMNS = [

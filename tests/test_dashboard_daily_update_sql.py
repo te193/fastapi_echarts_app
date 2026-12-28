@@ -398,6 +398,22 @@ class DashboardDailyUpdateSqlTests(unittest.TestCase):
         self.assertGreaterEqual(target_conn.rollback_count, 1)
         self.assertEqual([], target_conn.inserted_batches)
 
+    def test_required_snapshot_disappearing_after_preflight_rolls_back(self):
+        for name in ("restock_snapshot", "inventory_snapshot", "listing_price_snapshot"):
+            with self.subTest(name=name):
+                target = FakeTargetConnection()
+                with self.assertRaisesRegex(RuntimeError, f"{name}.*0 rows"):
+                    execute_source_load_step(
+                        target, EmptySourceConnection(),
+                        SchemaConfig("etl_datasync", "etl_datasync", "dwd_datasync", "temporary_dwd"),
+                        STEPS[name],
+                        {"biz_date": date(2026, 6, 26), "snapshot_date": date(2026, 6, 27),
+                         "period_start": date(2026, 3, 29), "period_end": date(2026, 6, 28)},
+                        batch_size=1000,
+                    )
+                self.assertGreaterEqual(target.rollback_count, 1)
+                self.assertEqual([], target.inserted_batches)
+
     def test_limit_price_empty_source_rolls_back_instead_of_deleting_snapshot(self):
         target = FakeTargetConnection()
         with self.assertRaisesRegex(RuntimeError, "limit_price_snapshot.*0 rows"):

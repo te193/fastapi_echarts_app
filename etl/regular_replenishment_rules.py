@@ -12,6 +12,8 @@ from functools import lru_cache
 from statistics import median
 from typing import Mapping
 
+from dashboard_core.replenishment_roles import PASS_ROLES, ROLE_IDS, meets_role as _role
+
 
 Number = int | Decimal
 Totals = tuple[Number, Number, Number]  # units, sales amount, order gross profit
@@ -59,11 +61,6 @@ def _ranges(dates: tuple[date, ...]) -> list[list[str]]:
     return spans
 
 
-def _role(qty: Number, amount: Number, profit: Number, span: int) -> bool:
-    # Both potential and star roles qualify. Never round near the 15% boundary.
-    return qty >= span and amount > 0 and profit * 100 >= amount * 15
-
-
 def _sales(days: Days, dates: tuple[date, ...]) -> tuple[Totals, int]:
     qty = amount = profit = count = 0
     for day in dates:
@@ -89,8 +86,8 @@ def _period_metrics(span: int, totals: tuple | None) -> dict:
 
 def _period(end: date, days: Days, tags: Tags, span: int, label_totals: LabelTotals | None) -> dict:
     value = tags.get(span)
-    if value in (101, 102, 103, 104):
-        return {"passed": value in (101, 102), "source": "整体标签", "tag": int(value),
+    if value in ROLE_IDS:
+        return {"passed": value in PASS_ROLES, "source": "整体标签", "tag": int(value),
                 **_period_metrics(span, label_totals.get(span) if label_totals else None)}
     if isinstance(value, tuple) and None not in value:
         return {"passed": _role(*value, span), "source": "组员周期合计",

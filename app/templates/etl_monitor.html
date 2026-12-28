@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', path='css/etl_monitor.css') }}">
+{% endblock %}
+{% block content %}
+<div class="etl" id="runMonitor">
+  <header class="etl-head">
+    <div>
+      <a href="/replenishment" class="etl-back">← 补货计划</a>
+      <h1>ETL 运行监控</h1>
+    </div>
+    <div class="etl-controls">
+      <label>运行批次<select id="runSelect" aria-label="选择运行批次"><option value="">最新批次</option></select></label>
+      <button type="button" id="refreshRun" class="ghost-button">
+        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>刷新
+      </button>
+    </div>
+  </header>
+  <div id="runMessage" class="etl-message" role="status">正在读取运行记录…</div>
+  <div id="runView" hidden>
+    <section class="etl-card etl-overview" aria-label="运行概况">
+      <div id="runMetrics"></div>
+      <div id="runProblems" role="status"></div>
+    </section>
+    <div class="etl-grid">
+      <div class="etl-left">
+        <section class="etl-card">
+          <div class="etl-section-title">
+            <h2>执行进度</h2>
+            <span id="elapsedNote"></span>
+          </div>
+          <div id="runSteps"></div>
+          <p class="etl-hint">时间轴按任务实际开始时间和耗时绘制。近期平均取本批之前最多 7 次成功执行，复用的步骤不计入。</p>
+        </section>
+        <section class="etl-card">
+          <div class="etl-section-title"><h2>群通知</h2><span>钉钉</span></div>
+          <div id="runNotifications"></div>
+        </section>
+      </div>
+      <aside class="etl-card etl-sources" aria-label="上游依赖">
+        <div class="etl-section-title"><h2>上游预检</h2><span id="sourceCount"></span></div>
+        <div id="runSources"></div>
+        <p class="etl-hint">显示本批预检当时的检查结果。刷新页面只读取记录。</p>
+      </aside>
+    </div>
+    <section class="etl-card etl-history">
+      <div class="etl-section-title"><h2>近期运行耗时</h2><span>选择柱形可查看对应批次</span></div>
+      <div id="historyBars"></div>
+    </section>
+  </div>
+  <footer class="etl-footer">
+    <span id="runVersion"></span>
+    <span id="refreshStatus" aria-live="polite"></span>
+  </footer>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', path='js/etl_monitor.js') }}"></script>
+{% endblock %}

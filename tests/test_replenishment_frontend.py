@@ -34,8 +34,9 @@ def test_margin_price_assets_use_cache_busting_versions():
     replenishment_template = (ROOT / "app" / "templates" / "replenishment.html").read_text(encoding="utf-8")
 
     assert "styles.css') }}?v=20260818rolegrid1" in base_template
-    assert "replenishment.js') }}?v=20261224export5" in replenishment_template
-    assert "replenishment_decision.js') }}?v=20261224levels" in replenishment_template
+    assert "replenishment.js') }}?v=20261228batch" in replenishment_template
+    assert replenishment_template.index("js/replenishment_export.js") < replenishment_template.index("js/replenishment.js")
+    assert "replenishment_decision.js') }}?v=20261228trace" in replenishment_template
     assert "replenishment_decision.css') }}?v=20261224levels" in replenishment_template
     assert "replenishment_tracking_summary.js') }}?v=20261224role90" in replenishment_template
 

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import math
-import os
 import re
 from datetime import date, datetime
 from decimal import Decimal
@@ -11,10 +9,16 @@ from typing import Any
 import pymysql
 from .replenishment_capacity import CAPACITY_COLUMNS, ReplenishmentCapacityService
 from .query_cache import QueryCache
+from .replenishment_publication import read_publication, empty_dates
 from .replenishment_trial_export import attach_trial_decisions, attach_trial_export_actions
 
-from etl.replenishment_update import SELECT_CLEARANCE_SYNC_SQL, SELECT_DISABLED_STORE_SYNC_SQL, apply_database_ini_env
-from etl.replenishment_roles import (
+from dashboard_core.database import ReaderConnections, apply_database_ini_env
+from dashboard_core.replenishment_decision import (
+    decision_stock as _decision_stock, explain, regular_detail as _regular_detail,
+)
+from dashboard_core.replenishment_inputs import SELECT_CLEARANCE_SYNC_SQL, SELECT_DISABLED_STORE_SYNC_SQL
+from dashboard_core.replenishment_roles import (
+    snapshot_sales_role as _snapshot_sales_role, route_sales_roles as _route_sales_roles,
     ROLE_PERIODS, REVIEW_COLUMNS, country_key, expression_period, low_margin_review,
     normalize_role_period, replenishment_source_sql, role_case,
 )
@@ -339,118 +343,6 @@ def _daily_value(value: Any) -> float | None:
     return round(to_float(value), 4) if value is not None else None
 
 
-def _regular_detail(raw: Any) -> dict[str, Any] | None:
-    """Expose only the decision inputs used by the drawer, never the raw trace."""
-    try:
-        data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(data, dict):
-        return None
-
-    def fields(record, names):
-        values = {}
-        for key in names:
-            value = record.get(key)
-            if key in {"biz_date", "month", "source", "reason", "rule", "entry_reason", "main_site"}:
-                if isinstance(value, str):
-                    values[key] = value
-            elif key in {"merged", "passed", "continuous", "declining", "take_min", "down"}:
-                if isinstance(value, bool):
-                    values[key] = value
-            elif type(value) is int or (isinstance(value, float) and math.isfinite(value)):
-                values[key] = value
-        return values
-
-    def entries(key):
-        value = data.get(key)
-        return value if isinstance(value, list) else []
-
-    def month_key(value):
-        return isinstance(value, str) and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", value)
-
-    detail = fields(data, (
-        "biz_date", "member_count", "merged", "entry_reason", "main_site", "qualified_months",
-        "history_daily", "rule", "take_min", "down", "smooth_live_days", "smooth_missing_days",
-        "smooth_qty", "smooth_daily", "smooth_observed_days", "continuous", "declining", "decision_stock_qty",
-    ))
-    role_fields = ("passed", "observed_days", "qty", "natural_daily", "margin")
-    periods = data.get("periods")
-    if isinstance(periods, dict):
-        detail["periods"] = {
-            span: fields(periods[span], (*role_fields, "source", "tag"))
-            for span in ("90", "180", "365") if isinstance(periods.get(span), dict)
-        }
-    detail["partial_months"] = [m for m in entries("partial_months") if month_key(m)]
-    month_fields = (*role_fields, "month", "days")
-    candidate_fields = (*month_fields, "live_days", "stock_observed_days", "rank_days", "rank_median",
-                        "trim_each", "retained_days", "retained_qty", "daily", "reason")
-    for key, names in (("recent_months", month_fields), ("months", candidate_fields)):
-        detail[key] = [fields(m, names) for m in entries(key) if isinstance(m, dict) and month_key(m.get("month"))]
-    selected = {month for month in entries("selected_months") if month_key(month)}
-    detail["selected_months"] = [
-        fields(m, ("month", "daily")) for m in detail["months"] if m["month"] in selected
-    ]
-    detail["smooth_window"] = [
-        span for span in entries("smooth_window")
-        if isinstance(span, list) and len(span) == 2 and all(isinstance(d, str) for d in span)
-    ]
-    return detail
-
-
-def _snapshot_sales_role(metrics: dict) -> str:
-    """Use the stored label first, otherwise apply the same unrounded gates as role_case."""
-    tag = metrics.get("tag")
-    labels = {101: "明星产品", 102: "潜力产品", 103: "瘦狗产品", 104: "问题产品"}
-    if tag in labels:
-        return labels[tag]
-    daily, margin = metrics.get("natural_daily"), metrics.get("margin")
-    if daily == 0:
-        return "问题产品"
-    if daily is None or daily < 0 or margin is None:
-        return "待核"
-    if daily >= 1:
-        if margin >= (0.20 if daily > 5 else 0.25):
-            return "明星产品"
-        return "潜力产品" if margin >= 0.15 else "瘦狗产品"
-    return "瘦狗产品" if margin >= 0.15 else "问题产品"
-
-
-def _route_sales_roles(route: str, detail: dict | None) -> str:
-    if route not in ("B", "C"):
-        return ""
-    if not detail:
-        return "缺少路径快照，待核"
-    scope = {True: "跟卖组", False: "本链接"}.get(detail.get("merged"), "补货判定")
-    periods = detail.get("periods", {})
-
-    def period(days):
-        return f"近{days}天 {_snapshot_sales_role(periods.get(str(days), {}))}"
-
-    if route == "B":
-        return f"{scope} · {period(180)}\n{period(365)}"
-    months = [f"{m['month']} {_snapshot_sales_role(m)}" for m in detail.get("recent_months", [])]
-    if len(months) != 3:
-        months.append("月度记录不全，待核")
-    return f"{scope} · {period(90)}\n" + "  /  ".join(months)
-
-
-def _decision_stock(row, detail):
-    """Use the ETL inventory, not the sum of visible (possibly filtered) links."""
-    if detail and detail.get("decision_stock_qty") is not None:
-        return detail["decision_stock_qty"], "snapshot"
-    if row.get("asin_merge_flag") != 1:
-        stock = row.get("support_inventory_qty")
-        return (float(stock), "link") if stock is not None else (None, None)
-    # Earlier group snapshots save only the balance after the lead time,
-    # the demand during that time and unmet demand, all to four decimals.
-    arrival, demand, lost = (row.get(key) for key in
-                             ("arrival_inventory_qty", "lead_time_demand_qty", "lead_time_lost_sales_qty"))
-    if None in (arrival, demand, lost) or min(arrival, demand, lost) < 0 or (arrival and lost) or lost > demand:
-        return None, None
-    return round(float(arrival + demand - lost), 4), "arrival_balance"
-
-
 def to_int(value: Any) -> int:
     return int(round(to_float(value)))
 
@@ -486,20 +378,10 @@ def parse_day(value: str | None) -> date | None:
         return None
 
 
-class ReplenishmentDataService:
+class ReplenishmentDataService(ReaderConnections):
     def __init__(self) -> None:
         apply_database_ini_env()
-        self.host = os.getenv("DASHBOARD_DB_HOST", os.getenv("MYSQL_HOST", "127.0.0.1"))
-        self.port = int(os.getenv("DASHBOARD_DB_PORT", os.getenv("MYSQL_PORT", "3306")))
-        self.user = os.getenv("DASHBOARD_DB_USER", os.getenv("MYSQL_USER", ""))
-        self.password = os.getenv("DASHBOARD_DB_PASSWORD", os.getenv("MYSQL_PASSWORD", ""))
-        self.database = os.getenv("DASHBOARD_DB_NAME", os.getenv("MYSQL_DATABASE", "etl_datasync_test"))
-        self.charset = os.getenv("DASHBOARD_DB_CHARSET", "utf8mb4")
-        self.source_host = os.getenv("DASHBOARD_SOURCE_DB_HOST", self.host)
-        self.source_port = int(os.getenv("DASHBOARD_SOURCE_DB_PORT", str(self.port)))
-        self.source_user = os.getenv("DASHBOARD_SOURCE_DB_USER", self.user)
-        self.source_password = os.getenv("DASHBOARD_SOURCE_DB_PASSWORD", self.password)
-        self.source_charset = os.getenv("DASHBOARD_SOURCE_DB_CHARSET", self.charset)
+        super().__init__()
         self._query_cache = QueryCache(ttl=60, max_entries=128)
         self._capacity_service = ReplenishmentCapacityService(self._connect_capacity_source)
 
@@ -540,16 +422,7 @@ class ReplenishmentDataService:
         return (selected_date, previous, base["n"], base["updated"], metrics["n"], metrics["updated"])
 
     def connect(self):
-        return pymysql.connect(
-            host=self.host,
-            port=self.port,
-            user=self.user,
-            password=self.password,
-            database=self.database,
-            charset=self.charset,
-            cursorclass=pymysql.cursors.DictCursor,
-            autocommit=True,
-        )
+        return super().connect(autocommit=True, connect_timeout=10, read_timeout=240, write_timeout=30)
 
     def _connect_capacity_source(self):
         # Optional capacity reads have finite socket deadlines as well as a
@@ -560,16 +433,9 @@ class ReplenishmentDataService:
         )
 
     def connect_source(self, **timeouts):
-        return pymysql.connect(
-            host=self.source_host,
-            port=self.source_port,
-            user=self.source_user,
-            password=self.source_password,
-            charset=self.source_charset,
-            cursorclass=pymysql.cursors.DictCursor,
-            autocommit=True,
-            **timeouts,
-        )
+        # Upstream queries explicitly name their own schema.
+        options = {"connect_timeout": 10, "read_timeout": 60, "write_timeout": 15, **timeouts}
+        return self.source_connect(use_database=False, **options)
 
     def get_non_replenishment_stores(self) -> set[tuple[str, str]]:
         with self.connect_source() as conn, conn.cursor() as cursor:
@@ -604,7 +470,11 @@ class ReplenishmentDataService:
             selected_date = parse_day(snapshot_date) or self._latest_date(conn)
             if not selected_date:
                 return self._empty_payload(page, page_size)
-            revision = self._data_revision(conn, selected_date) if hasattr(self, "_query_cache") else ()
+            publication = read_publication(conn, selected_date)
+            if publication.marker and publication.previous:
+                revision = (publication.token,)
+            else:
+                revision = (publication.token, self._data_revision(conn, selected_date) if hasattr(self, "_query_cache") else ())
             regular_columns = self._cached(("regular", revision, selected_date),
                                            lambda: self._regular_snapshot_columns(conn, selected_date))
             regular = REGULAR_COLUMNS.issubset(regular_columns)
@@ -649,6 +519,9 @@ class ReplenishmentDataService:
             capacity_demand = self._cached(("demand", revision, selected_date),
                 lambda: self._capacity_demand_items(conn, selected_date)) if items else []
             meta = self._cached(("meta", revision), lambda: self._meta(conn))
+            # A new batch can contain only trial links, without a single regular decision.
+            has_trial_snapshot = publication.marker.get("trial_count") is not None
+            advice = self._cached(("trial", publication.token), lambda: publication.advice(conn)) if has_trial_snapshot else None
             if regular:
                 extra = [{"key": key, "label": REGULAR_FILTER_LABELS.get(key, key), "regular_only": True}
                          for key in (*REGULAR_LEVELS, *REGULAR_PATHS, *REGULAR_FILTERS)]
@@ -656,8 +529,13 @@ class ReplenishmentDataService:
                     extra.append({"key": TRIAL_SUGGESTION, "label": "302 新品试销 · 有建议", "regular_only": True})
                 meta = {**meta, "levels": [*meta["levels"], *extra]}
 
-        if regular:
+        if has_trial_snapshot:
+            attach_trial_decisions(items, selected_date, self.connect_source, self._cached,
+                                   advice=advice, biz_date=publication.business_date)
+        elif regular:
             self._attach_trial_decisions(items, selected_date)
+        for item in items:
+            item["decision"] = explain(item)
         self._attach_product_tags(items, "sku")
         capacity_service = getattr(self, "_capacity_service", None) or ReplenishmentCapacityService(self._connect_capacity_source)
         capacity_service.enrich(items, selected_date, demand_rows=capacity_demand)
@@ -665,6 +543,11 @@ class ReplenishmentDataService:
         safe_page = min(max(1, int(page or 1)), total_pages)
         return {
             "snapshot_date": format_day(selected_date),
+            "batch_id": publication.token,
+            "published_at": publication.marker.get("published_at"),
+            "show_update_link": selected_date < date.today() and
+                format_day(selected_date) == next(iter(meta.get("dates") or ()), None),
+            "biz_date": format_day(publication.business_date),
             "meta": meta,
             "summary": summary,
             "level_summary": level_summary,
@@ -691,6 +574,7 @@ class ReplenishmentDataService:
         store: str = "all",
         keyword: str = "",
         category_period_days: int | str | None = 30,
+        batch_id: str = "",
     ) -> dict[str, Any]:
         safe_category_period_days = self._normalize_product_category_period_days(category_period_days)
         period_metrics = self._product_category_metric_sql(safe_category_period_days)
@@ -698,6 +582,8 @@ class ReplenishmentDataService:
             selected_date = parse_day(snapshot_date) or self._latest_date(conn)
             if not selected_date:
                 return self._empty_level_flow(None, None)
+            if batch_id:
+                read_publication(conn, selected_date, batch_id)
             prev_date = self._previous_date(conn, selected_date)
             if not prev_date:
                 return self._empty_level_flow(None, selected_date)
@@ -762,11 +648,13 @@ class ReplenishmentDataService:
         sort_field: str = "",
         sort_dir: str = "",
         decision_path: str = "all",
+        batch_id: str = "",
     ) -> dict[str, Any]:
         with self.connect() as conn:
             selected_date = parse_day(snapshot_date) or self._latest_date(conn)
             if not selected_date:
                 return {"columns": [], "rows": [], "snapshot_date": None}
+            publication = read_publication(conn, selected_date, batch_id)
             safe_category_period_days = self._normalize_product_category_period_days(category_period_days)
             period_metrics = self._product_category_metric_sql(safe_category_period_days)
             columns = [
@@ -818,10 +706,15 @@ class ReplenishmentDataService:
             self._attach_low_margin_reviews(conn, rows, safe_category_period_days)
             columns.extend(dict(column) for column in REVIEW_COLUMNS)
             self._attach_product_tags(rows, "max_sku")
-            clearance_rows = self._clearance_export_items(conn, selected_date, site, store, keyword)
-            all_clearance = clearance_rows
-            if rows and (site not in ("", "all") or store not in ("", "all") or keyword.strip()):
-                all_clearance = self._clearance_export_items(conn, selected_date, "all", "all", "")
+            # Check live clearance once. Full-store capacity and the filtered appendix
+            # must use the same set, even if the source changes during an export.
+            filtered = bool(rows and (site not in ("", "all") or store not in ("", "all") or keyword.strip()))
+            if filtered:
+                all_clearance = self._clearance_export_items(conn, selected_date, site, store, keyword,
+                                                             include_outside_scope=True)
+                clearance_rows = [row for row in all_clearance if row.pop("selected_for_export")]
+            else:
+                clearance_rows = all_clearance = self._clearance_export_items(conn, selected_date, site, store, keyword)
             self._zero_clearance_quantities(rows, all_clearance)
             capacity_demand = self._capacity_demand_items(conn, selected_date) if rows else []
             self._zero_clearance_quantities(capacity_demand, all_clearance)
@@ -833,7 +726,12 @@ class ReplenishmentDataService:
             )
             columns.insert(tag_index, {"name": "product_tags", "label": "产品标签"})
             self._attach_new_product_export_marks(rows, selected_date)
-            attach_trial_export_actions(rows, selected_date, self.connect_source)
+            advice = publication.advice(conn)
+            if advice is None:
+                attach_trial_export_actions(rows, selected_date, self.connect_source)
+            else:
+                attach_trial_export_actions(rows, selected_date, self.connect_source, advice=advice,
+                                            biz_date=publication.business_date)
             columns.insert(tag_index + 1, {"name": "new_product_mark", "label": "新品标记"})
             columns.insert(tag_index + 2, {"name": "operation_status", "label": "运营状态"})
             columns.insert(tag_index + 3, {"name": "trial_stage", "label": "新品阶段"})
@@ -852,7 +750,7 @@ class ReplenishmentDataService:
             else:
                 columns.append({"name": "route_sales_roles", "label": "路径销售角色"})
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
-                    "clearance_rows": clearance_rows}
+                    "clearance_rows": clearance_rows, "batch_id": publication.token}
 
     def _attach_follow_origin_inactivity(
         self,
@@ -995,7 +893,7 @@ class ReplenishmentDataService:
                 row["moq_status"] = format_moq_status("not_applicable")
 
     def _clearance_export_items(self, conn, selected_date: date, site: str, store: str,
-                                keyword: str) -> list[dict[str, Any]]:
+                                keyword: str, *, include_outside_scope=False) -> list[dict[str, Any]]:
         """Small appendix, scoped by identity only; never recompute replenishment during export."""
         params: dict[str, Any] = {"snapshot_date": selected_date}
         identity_filters = []
@@ -1009,11 +907,16 @@ class ReplenishmentDataService:
             identity_filters.append("seller_sku_adj like %(keyword)s")
             params["keyword"] = f"%{keyword.strip()}%"
         identity_where = "".join(f" and {part}" for part in identity_filters)
+        # Keep MySQL's collation, escaping and LIKE semantics for both queries.
+        scope_flag = ""
+        if include_outside_scope:
+            scope_flag = f", (1=1 {identity_where}) as selected_for_export"
+            identity_where = ""
         saved = []
         with conn.cursor() as cursor:
             try:
                 cursor.execute(f"""select country_category, seller_name_new, seller_sku_adj,
-                    reference_qty, '清货名单，禁止补货' as block_reason
+                    reference_qty, '清货名单，禁止补货' as block_reason {scope_flag}
                     from dashboard_replenishment_clearance_audit
                     where snapshot_date = %(snapshot_date)s and reference_qty > 0 {identity_where}
                     order by country_category, seller_name_new, seller_sku_adj""", params)
@@ -1045,7 +948,7 @@ class ReplenishmentDataService:
             matches.append(f"trim(r.seller_sku_adj) in ({', '.join(global_mskus)})")
         quantity = self._detail_replenish_qty_expr("r")
         with conn.cursor() as cursor:
-            cursor.execute(f"""select * from (
+            cursor.execute(f"""select * {scope_flag} from (
                 select r.country_category, r.seller_name_new, r.seller_sku_adj,
                     {quantity} as reference_qty
                 from dashboard_pur_plan_replenish_data r
@@ -1096,6 +999,7 @@ class ReplenishmentDataService:
         period_days: int | str | None = 30,
         sort_field: str = "",
         sort_dir: str = "",
+        batch_id: str = "",
     ) -> dict[str, Any]:
         safe_period_days = self._normalize_country_period_days(period_days)
         sort_map = {
@@ -1120,6 +1024,8 @@ class ReplenishmentDataService:
         direction = "asc" if str(sort_dir or "").lower() == "asc" else "desc"
         with self.connect() as conn:
             selected_date = parse_day(snapshot_date) or self._latest_date(conn)
+            if selected_date and batch_id:
+                read_publication(conn, selected_date, batch_id)
             if not selected_date or not site or not store or not msku:
                 return self._empty_country_metrics(selected_date, safe_period_days, site, store, msku)
             params = {
@@ -1229,7 +1135,7 @@ class ReplenishmentDataService:
         with conn.cursor() as cursor:
             cursor.execute("select max(cur_date) as cur_date from dashboard_pur_plan_replenish_data")
             row = cursor.fetchone() or {}
-        return row.get("cur_date")
+        return max(filter(None, (row.get("cur_date"), *empty_dates(conn))), default=None)
 
     def _previous_date(self, conn, selected_date: date) -> date | None:
         with conn.cursor() as cursor:
@@ -1242,7 +1148,8 @@ class ReplenishmentDataService:
                 {"snapshot_date": selected_date},
             )
             row = cursor.fetchone() or {}
-        return row.get("cur_date")
+        empty = [d for d in empty_dates(conn) if d < selected_date]
+        return max(filter(None, (row.get("cur_date"), *empty)), default=None)
 
     def _meta(self, conn) -> dict[str, Any]:
         with conn.cursor() as cursor:
@@ -1276,7 +1183,8 @@ class ReplenishmentDataService:
             )
             stores = [row["seller_name_new"] for row in cursor.fetchall()]
         return {
-            "dates": [item for item in dates if item],
+            "dates": sorted({item for item in dates if item} |
+                            {format_day(d) for d in empty_dates(conn)}, reverse=True)[:30],
             "sites": sites,
             "stores": stores,
             "levels": [

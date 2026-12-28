@@ -5,9 +5,16 @@ const vm = require('node:vm');
 
 const window = {kanbanApp: {escapeHtml: s => s.replaceAll('<', '&lt;').replaceAll('>', '&gt;')}};
 vm.runInNewContext(readFileSync('app/static/js/replenishment_decision.js', 'utf8'), {window});
+// Exercise the same projection as the API without duplicating its business rules in JS.
+function project(row) {
+  const code = 'from dashboard_core.replenishment_decision import explain; import json,sys; print(json.dumps(explain(json.load(sys.stdin))))';
+  const decision = JSON.parse(require("node:child_process").execFileSync(process.env.PYTHON || "python",
+    ["-B", "-X", "utf8", "-c", code], {input:JSON.stringify(row), encoding:"utf8"}));
+  return {...row, decision};
+}
 function render(row) {
   const area = {};
-  window.replenishmentDecision.render(area, {regular_rule_version:'v1', replenish_qty:0, cost:0, ...row});
+  window.replenishmentDecision.render(area, project({regular_rule_version:'v1', replenish_qty:0, cost:0, ...row}));
   return area;
 }
 
@@ -25,12 +32,12 @@ test('zero trial without a fixed order explains the upstream gate even in the ur
   assert.doesNotMatch(view,/销售角色与路径|触发补货|<unsafe>|120 天需求缺口/);
   assert.match(render({...row,trial_advice:null}).innerHTML,/未取得对应业务日/);
   row.trial_advice.reason='观察期未满3个完整销售日';
-  assert.equal(window.replenishmentDecision.decision(row).label,'试销观察期未满');
+  assert.equal(window.replenishmentDecision.decision(project(row)).label,'试销观察期未满');
   assert.match(render({...row,trial_advice:{...row.trial_advice,valid_qty:100}}).innerHTML,/不一致/);
 });
 
 test('the grid uses the actual limiting gate and not a visible sales tier or a missing role', () => {
-  const why = data => window.replenishmentDecision.decision({regular_rule_version:'v1',replenish_qty:0,...data}).label;
+  const why = data => window.replenishmentDecision.decision(project({regular_rule_version:'v1',replenish_qty:0,...data})).label;
   assert.equal(why({level_sort:12}), '禁补店铺');
   assert.equal(why({level_sort:11, asin_merge_target:'store/sku'}), '非承接链接');
   assert.equal(why({regular_detail:{periods:{90:{passed:false},180:{passed:false}}}}), '销售角色未达标');

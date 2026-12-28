@@ -4,10 +4,10 @@ import argparse
 import re
 from datetime import date, datetime, timedelta
 
-from etl.dashboard_daily_update import connect_source, connect_target, parse_day
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import connect_source, connect_target, parse_day
+from dashboard_core.database import apply_database_ini_env
 from etl.replenishment_tracking_update import copy_source_rows, sync_tracking_sources
-from etl.replenishment_roles import role_aggregate_sql, role_case
+from dashboard_core.replenishment_roles import role_aggregate_sql, role_case
 
 
 def product_category_case(daily_col: str, margin_col: str) -> str:

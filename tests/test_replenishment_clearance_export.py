@@ -179,12 +179,14 @@ def test_old_snapshot_export_zeroes_blocked_quantities_before_capacity_and_workb
         {'country_category': '欧洲站', 'seller_name_new': 'Outside', 'seller_sku_adj': 'OUT',
          'reference_qty': 50, 'block_reason': '清货名单，禁止补货'}]
 
-    def clearance(_conn, _date, site, store, keyword):
+    def clearance(_conn, _date, site, store, keyword, *, include_outside_scope=False):
         if site == store == 'all' and keyword == '':
             return all_clearance
-        return all_clearance[:1] if keyword in ('', 'ABC') else []
+        assert include_outside_scope
+        return [dict(row, selected_for_export=(index == 0 and keyword in ('', 'ABC')))
+                for index, row in enumerate(all_clearance)]
 
-    service._clearance_export_items = clearance
+    service._clearance_export_items = MagicMock(side_effect=clearance)
     capacity_inputs = []
 
     def enrich(_self, items, selected_date, *, demand_rows):
@@ -192,6 +194,8 @@ def test_old_snapshot_export_zeroes_blocked_quantities_before_capacity_and_workb
 
     monkeypatch.setattr('app.services.replenishment_data.ReplenishmentCapacityService.enrich', enrich)
     payload = service.get_export_payload(snapshot_date='2026-10-13', **filters)
+    service._clearance_export_items.assert_called_once()
+    assert all("selected_for_export" not in row for row in payload["clearance_rows"])
     row = payload['rows'][0]
     assert {field: row[field] for field in fields} == dict.fromkeys(fields, 0)
     assert row['history_recovery_flag'] == 0
@@ -271,10 +275,17 @@ def test_result_must_validate_before_exclusion_evidence_is_written(monkeypatch):
     monkeypatch.setattr(update, 'build_replenishment_result_statements', lambda _: [])
     monkeypatch.setattr(update, 'refresh_replenishment_sales_spike_flags', lambda *a, **kw: 0)
     monkeypatch.setattr(update, 'validate_replenishment_result', lambda *a: events.append('validated'))
-    monkeypatch.setattr(update, 'refresh_clearance_audit', lambda *a: events.append('audit'))
-    monkeypatch.setattr(update, 'log_task', lambda *a: None)
+    def write_audit(*args, commit):
+        assert not commit
+        conn.commit.assert_not_called()
+        events.append('audit')
+    monkeypatch.setattr(update, 'refresh_clearance_audit', write_audit)
+    monkeypatch.setattr(update, '_country_metrics_in_transaction', lambda *a: events.append('country') or 7)
+    monkeypatch.setattr(update, 'record_publication', lambda *a, **kw: events.append('marker'))
+    monkeypatch.setattr(update, 'log_task', lambda *a, **kw: None)
     schemas = update.SchemaConfig(target_schema='etl_datasync_test', etl_source_schema='etl_datasync',
                                   dwd_source_schema='dwd_datasync', pricing_source_schema='temporary_dwd')
     update.execute_sql_step(conn, schemas, update.STEPS['replenishment_result'],
                             {'snapshot_date': date(2026, 10, 15), 'biz_date': date(2026, 10, 14)})
-    assert events == ['validated', 'audit']
+    assert events == ['validated', 'audit', 'country', 'marker']
+    conn.commit.assert_called_once()

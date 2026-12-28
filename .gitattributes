@@ -1,5 +1,77 @@
+# The release ID hashes the actual files. Keep the deployed line endings
+# independent of core.autocrlf, including the original Windows sources.
+/requirements.txt text eol=crlf
+app/**/*.py text eol=crlf
+app/static/css/*.css text eol=crlf
+app/static/img/*.svg text eol=crlf
+app/static/js/*.js text eol=crlf
+app/static/vendor/slim-select/** text=auto eol=crlf
+app/templates/**/*.html text eol=crlf
+config/replenishment_*.json text eol=crlf
+etl/**/*.py text eol=crlf
+etl/label_local_dictionary.json text eol=crlf
+scripts/notify_daily_task_dingtalk.py text eol=crlf
+sqlcode/**/*.sql text eol=crlf
+
+# These modules and assets were published with LF.
+dashboard_core/**/*.py text eol=lf
+etl/sql/**/*.sql text eol=lf
+sqlcode/freeze_dashboard_20261214.sql eol=lf
+app/__init__.py eol=lf
+app/dashboard_update_policy.py eol=lf
+app/etl_monitor_routes.py eol=lf
+app/main.py eol=lf
+app/rendering.py eol=lf
+app/replenishment_routes.py eol=lf
+app/services/dashboard_*.py eol=lf
+app/services/dashboard_db.py eol=crlf
+app/services/etl_monitor.py eol=lf
+app/services/export_values.py eol=lf
+app/services/query_cache.py eol=lf
+app/services/replenishment_data.py eol=lf
+app/services/replenishment_publication.py eol=lf
+app/services/replenishment_workbook.py eol=lf
+app/static/css/dashboard_theme.css eol=lf
+app/static/css/etl_monitor.css eol=lf
+app/static/css/replenishment_layer_trial.css eol=lf
+app/static/js/ag_grid_helper.js eol=lf
+app/static/js/dashboard.js eol=lf
+app/static/js/dashboard_theme.js eol=lf
+app/static/js/detail.js eol=lf
+app/static/js/etl_monitor.js eol=lf
+app/static/js/inventory_weekly.js eol=lf
+app/static/js/price_adjustments.js eol=lf
+app/static/js/replenishment.js eol=lf
+app/static/js/replenishment_export.js eol=lf
+app/static/js/replenishment_tracking_summary.js eol=lf
+app/templates/base.html eol=lf
+app/templates/dashboard.html eol=lf
+app/templates/detail.html eol=lf
+app/templates/etl_monitor.html eol=lf
+app/templates/inventory_weekly.html eol=lf
+app/templates/layers.html eol=lf
+app/templates/matrix.html eol=lf
+app/templates/price_adjustments.html eol=lf
+app/templates/replenishment.html eol=lf
+etl/__init__.py eol=lf
+etl/daily_checkpoint.py eol=lf
+etl/product_row_delta.py eol=lf
+etl/replenishment_manual_holds.py eol=lf
+etl/replenishment_publication.py eol=lf
+etl/replenishment_queries.py eol=lf
+etl/return_history_lookup.py eol=lf
+etl/shared_product_bulk.py eol=lf
+
 # Preserve archived SQL bytes used by the V47 integrity check.
-"sqlcode/标签表数据插入_修改版_20260915_v47_产品表现前一日最大日期严格校验版.sql" -text
+"sqlcode/标签表数据插入_修改版_20260915_v47_产品表现前一日最大日期严格校验版.sql" -text !eol
 
 # Markdown hard line breaks are intentional.
 *.md whitespace=-blank-at-eol
+
+# Keep verified npm distributions byte-for-byte across Windows checkouts.
+app/static/vendor/ag-grid-community/** -text
+app/static/vendor/echarts/** -text
+
+# Minified bundles are verified upstream artifacts.
+app/static/vendor/ag-grid-community/*.min.js -diff
+app/static/vendor/echarts/*.min.js -diff

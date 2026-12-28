@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from etl.dashboard_daily_update import render_sql
+from dashboard_core.database import render_sql
 
 from .dashboard_db import (
     SALES_ROLE_PERIOD_TABLE,

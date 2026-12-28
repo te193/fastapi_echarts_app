@@ -36,7 +36,10 @@ test('a failed older request cannot replace the newly selected page', async () =
   const pending = [];
   const context = {
     token: 0, meta: {}, state: {}, openMsku: 'YY075a', text: {loading: 'loading', loadFailed: 'failed'},
-    console: {error() {}}, elements: {tableWrap: {innerHTML: ''}},
+    countryDrawer: {open: true}, flowDrawer: {open: true},
+    closeCountryDrawer() {context.countryDrawer.open = false;},
+    closeFlowDrawer() {context.flowDrawer.open = false;},
+    console: {error() {}}, elements: {tableWrap: {innerHTML: ''}, exportReplenishmentBtn: {dataset: {}}},
     app: {apiGet() {return new Promise((resolve, reject) => pending.push({resolve, reject}));}},
   };
   for (const name of ['writeQuery', 'populateFilters', 'syncControls', 'renderHeader',
@@ -46,19 +49,58 @@ test('a failed older request cannot replace the newly selected page', async () =
   context.renderTable = payload => {context.elements.tableWrap.innerHTML = payload.page;};
   vm.createContext(context);
   vm.runInContext(render, context);
+  const button = context.elements.exportReplenishmentBtn;
   context.render();
+  assert.ok(button.disabled && !context.batchReady);
+  assert.ok(!context.countryDrawer.open && !context.flowDrawer.open);
   context.render();
-  pending[1].resolve({page: 'page 2', items: [{msku:'YY075a'}, {msku:'VMP_YY075a'}]});
+  pending[1].resolve({page: 'page 2', batch_id: 'new', items: [{msku:'YY075a'}, {msku:'VMP_YY075a'}]});
   await new Promise(setImmediate);
   pending[0].reject(new Error('old request timeout'));
   await new Promise(setImmediate);
   assert.equal(context.elements.tableWrap.innerHTML, 'page 2');
   assert.deepEqual(opened, ['YY075a']);
   assert.equal(context.openMsku, '');
+  assert.equal(context.publishedBatch, 'new');
+  assert.ok(context.batchReady && !button.disabled);
   context.render();
   pending[2].reject(new Error('current request failure'));
   await new Promise(setImmediate);
   assert.match(context.elements.tableWrap.innerHTML, /failed/);
+  assert.ok(button.disabled && !context.batchReady);
+  context.render();
+  context.render();
+  button.dataset.state = "writing";
+  pending[4].resolve({page: 'page 5', batch_id: 'latest'});
+  pending[3].resolve({page: 'page 4', batch_id: 'old'});
+  await new Promise(setImmediate);
+  assert.equal(context.elements.tableWrap.innerHTML, 'page 5');
+  assert.equal(context.publishedBatch, 'latest');
+  assert.ok(context.batchReady && button.disabled, "an export is still running");
+});
+
+test("an earlier flow response cannot overwrite a reopened drawer", async () => {
+  const src = readFileSync("app/static/js/replenishment.js", "utf8");
+  const pending = [];
+  const context = {
+    flowDrawer: {open:true, level:"紧急补货", flow_type:"all"},
+    publishedBatch:"first", state:{},
+    elements:{flowDetailWrap:{innerHTML:""}},
+    renderFlowDrawer(p) {context.elements.flowDetailWrap.innerHTML = p.name;},
+    app:{apiGet(url, data) {return new Promise((resolve,reject)=>pending.push({data,resolve,reject}));}},
+  };
+  vm.createContext(context);
+  vm.runInContext(src.slice(src.indexOf("  function fetchLevelFlow()"), src.indexOf("  function renderFlowDrawer(")), context);
+  context.fetchLevelFlow();
+  context.fetchLevelFlow();
+  context.publishedBatch = "second";
+  context.fetchLevelFlow();
+  pending[2].resolve({name:"current"});
+  pending[1].reject(new Error("stale timeout"));
+  pending[0].resolve({name:"previous"});
+  await new Promise(setImmediate);
+  assert.equal(pending[2].data.batch_id, "second");
+  assert.equal(context.elements.flowDetailWrap.innerHTML, "current");
 });
 
 

@@ -8,8 +8,8 @@ from typing import Any
 
 import pymysql
 
-from etl.replenishment_update import apply_database_ini_env
-from etl.replenishment_roles import normalize_role_period, tracking_summary_source_sql
+from dashboard_core.database import apply_database_ini_env
+from dashboard_core.replenishment_roles import normalize_role_period, tracking_summary_source_sql
 
 
 TRACKING_WINDOW_DAYS = 30

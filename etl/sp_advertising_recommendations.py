@@ -24,7 +24,7 @@ from app.services.sp_recommendation_rules import (
 )
 from app.services.sp_governance_data import base_store_name
 from app.services.sp_term_protection import classify_term_protection
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import apply_database_ini_env
 from etl.sp_term_protection_update import (
     ensure_protection_context_table,
     refresh_term_protection_context,

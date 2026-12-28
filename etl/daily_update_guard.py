@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 import shutil
 import threading
-from etl.dashboard_daily_update import connect_target,build_schema_config
+from dashboard_core.database import connect_target,build_schema_config
 from etl.run_observability import environment_number
 
 

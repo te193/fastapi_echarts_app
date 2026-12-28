@@ -18,7 +18,7 @@ from etl.dashboard_daily_update import (
     connect_source,
     connect_target,
 )
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import apply_database_ini_env
 from etl.label_local_sql import (
     BASELINE_SHA256,
     PROCEDURE_NAME,

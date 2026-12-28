@@ -16,6 +16,11 @@ try:
 except ImportError as exc:  # pragma: no cover - operator-facing guard
     raise SystemExit("Missing dependency: pip install pymysql") from exc
 
+from dashboard_core.database import (
+    SchemaConfig, parse_day, connect_with_retry, connect_target, connect_source,
+    ensure_live_source_connection, clean_identifier, build_schema_config, render_sql,
+)
+from dashboard_core.catalog import PERIOD_PRESET_TABLES, TABLE_COMMENTS, COLUMN_COMMENTS
 from etl.price_review_update import PriceReviewStep, execute_price_review_step
 
 
@@ -82,73 +87,8 @@ class OpportunityComparisonStep:
     name: str
 
 
-@dataclass(frozen=True)
-class SchemaConfig:
-    target_schema: str
-    etl_source_schema: str
-    dwd_source_schema: str
-    pricing_source_schema: str
-
-
-def parse_day(value: str) -> date:
-    return datetime.strptime(value, "%Y-%m-%d").date()
-
-
 def default_biz_date() -> date:
     return date.today() - timedelta(days=1)
-
-
-def connect_with_retry(label: str, **kwargs):
-    max_attempts = int(os.getenv("DASHBOARD_DB_CONNECT_ATTEMPTS", "10"))
-    permanent_error_codes = {1044, 1045, 1049}
-    for attempt in range(1, max_attempts + 1):
-        try:
-            return pymysql.connect(**kwargs)
-        except pymysql.err.OperationalError as exc:
-            if exc.args and exc.args[0] in permanent_error_codes:
-                raise
-            if attempt == max_attempts:
-                raise
-            print(f"[warn] {label} connection failed: {exc}; retrying...", file=sys.stderr)
-            time.sleep(min(30, 3 * attempt))
-
-
-def connect_target():
-    return connect_with_retry(
-        "target",
-        host=os.getenv("DASHBOARD_DB_HOST", os.getenv("MYSQL_HOST", "127.0.0.1")),
-        port=int(os.getenv("DASHBOARD_DB_PORT", os.getenv("MYSQL_PORT", "3306"))),
-        user=os.getenv("DASHBOARD_DB_USER", os.getenv("MYSQL_USER", "")),
-        password=os.getenv("DASHBOARD_DB_PASSWORD", os.getenv("MYSQL_PASSWORD", "")),
-        database=os.getenv("DASHBOARD_DB_NAME", os.getenv("MYSQL_DATABASE", "etl_datasync_test")) or None,
-        charset=os.getenv("DASHBOARD_DB_CHARSET", "utf8mb4"),
-        cursorclass=pymysql.cursors.DictCursor,
-        autocommit=False,
-        connect_timeout=20,
-        read_timeout=3600,
-        write_timeout=3600,
-    )
-
-
-def connect_source():
-    return connect_with_retry(
-        "source",
-        host=os.getenv("DASHBOARD_SOURCE_DB_HOST", "127.0.0.1"),
-        port=int(os.getenv("DASHBOARD_SOURCE_DB_PORT", "3306")),
-        user=os.getenv("DASHBOARD_SOURCE_DB_USER", ""),
-        password=os.getenv("DASHBOARD_SOURCE_DB_PASSWORD", ""),
-        database=os.getenv("DASHBOARD_SOURCE_DB_NAME", "") or None,
-        charset=os.getenv("DASHBOARD_SOURCE_DB_CHARSET", os.getenv("DASHBOARD_DB_CHARSET", "utf8mb4")),
-        cursorclass=pymysql.cursors.SSDictCursor,
-        autocommit=True,
-        connect_timeout=20,
-        read_timeout=3600,
-        write_timeout=3600,
-    )
-
-
-def ensure_live_source_connection(source_conn) -> None:
-    source_conn.ping(reconnect=True)
 
 
 def source_load_retry_attempts() -> int:
@@ -157,46 +97,6 @@ def source_load_retry_attempts() -> int:
         return max(1, int(raw_attempts))
     except ValueError:
         return 2
-
-
-def clean_identifier(value: str, fallback: str) -> str:
-    name = (value or fallback).strip()
-    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
-        raise SystemExit(f"Unsafe schema name: {name!r}")
-    return name
-
-
-def build_schema_config() -> SchemaConfig:
-    default_database = os.getenv("DASHBOARD_DB_NAME", os.getenv("MYSQL_DATABASE", "")) or "etl_datasync"
-    return SchemaConfig(
-        target_schema=clean_identifier(os.getenv("DASHBOARD_TARGET_SCHEMA", default_database), "etl_datasync"),
-        etl_source_schema=clean_identifier(os.getenv("DASHBOARD_ETL_SOURCE_SCHEMA", "etl_datasync"), "etl_datasync"),
-        dwd_source_schema=clean_identifier(os.getenv("DASHBOARD_DWD_SOURCE_SCHEMA", "dwd_datasync"), "dwd_datasync"),
-        pricing_source_schema=clean_identifier(os.getenv("DASHBOARD_PRICING_SOURCE_SCHEMA", "temporary_dwd"), "temporary_dwd"),
-    )
-
-
-def render_sql(sql: str, schemas: SchemaConfig) -> str:
-    rendered = sql
-    canonical_create_schema = "create schema if not exists etl_datasync_test"
-    legacy_create_schema = "create schema if not exists etl_datasync"
-    if canonical_create_schema in rendered:
-        rendered = rendered.replace(
-            canonical_create_schema,
-            f"create schema if not exists {schemas.target_schema}",
-        )
-    else:
-        rendered = rendered.replace(
-            legacy_create_schema,
-            f"create schema if not exists {schemas.target_schema}",
-        )
-    rendered = rendered.replace("etl_datasync_test.dashboard_", f"{schemas.target_schema}.dashboard_")
-    rendered = rendered.replace("etl_datasync.dashboard_", f"{schemas.target_schema}.dashboard_")
-    rendered = rendered.replace("etl_datasync.etl_dispose_", f"{schemas.etl_source_schema}.etl_dispose_")
-    rendered = rendered.replace("dwd_datasync.", f"{schemas.dwd_source_schema}.")
-    rendered = rendered.replace("temporary_APP.", f"{schemas.pricing_source_schema}.")
-    rendered = rendered.replace("temporary_dwd.", f"{schemas.pricing_source_schema}.")
-    return rendered
 
 
 CREATE_SCHEMA_SQL = "create schema if not exists etl_datasync_test default character set utf8mb4;"
@@ -544,14 +444,6 @@ create table if not exists etl_datasync_test.dashboard_product_period_snapshot (
     key idx_sku (seller_sku_adj)
 ) engine=InnoDB default charset=utf8mb4;
 """
-
-PERIOD_PRESET_TABLES = {
-    "last_7_days": "etl_datasync_test.dashboard_product_period_7d_snapshot",
-    "last_14_days": "etl_datasync_test.dashboard_product_period_14d_snapshot",
-    "last_30_days": "etl_datasync_test.dashboard_product_period_30d_snapshot",
-    "last_90_days": "etl_datasync_test.dashboard_product_period_90d_snapshot",
-    "last_month": "etl_datasync_test.dashboard_product_period_last_month_snapshot",
-}
 
 CREATE_MATRIX_PERIOD_SNAPSHOT_SQL = """
 create table if not exists etl_datasync_test.dashboard_product_matrix_period_snapshot (
@@ -2806,9 +2698,6 @@ DDL_STATEMENTS = (
     CREATE_ANNUAL_GOAL_SNAPSHOT_SQL,
 )
 
-TABLE_COMMENTS = {}
-COLUMN_COMMENTS = {}
-
 PRODUCT_DAILY_COLUMNS = (
     "dt_year", "dt_week", "dt_month", "dt_date", "item_key", "country", "country_category",
     "local_sku", "seller_name", "seller_name_new", "seller_sku_adj",
@@ -3135,6 +3024,7 @@ def log_task(
     affected_rows: int,
     started_at: datetime,
     error_message: str | None = None,
+    *, commit: bool = True,
 ) -> None:
     with conn.cursor() as cursor:
         cursor.execute(
@@ -3163,7 +3053,8 @@ def log_task(
                 "error_message": (error_message or "")[:8000] if error_message else None,
             },
         )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def assert_source_select_only(sql: str) -> None:
@@ -3816,6 +3707,7 @@ def execute_source_load_step(
     batch_size: int,
 ) -> int:
     from etl.shared_product_inputs import run_id, product_reader
+    from etl.daily_checkpoint import RowDigest, SNAPSHOTS, RECEIPT
     if (run_id() and step.name in {"product_performance_daily", "product_performance_history_sync_batch"}
             and not getattr(source_conn, "shared_product", False)):
         with product_reader(schemas) as shared_reader:
@@ -3825,6 +3717,8 @@ def execute_source_load_step(
     last_error = ""
     for attempt in range(1, attempts + 1):
         affected_rows = 0
+        receipt = (RowDigest(step.target_columns) if step.name in SNAPSHOTS and
+                   os.environ.get("DASHBOARD_RUN_STAMP") else None)
         try:
             source_sql = render_sql(step.source_select_statement, schemas)
             assert_source_select_only(source_sql)
@@ -3856,6 +3750,8 @@ def execute_source_load_step(
                         rows = source_cursor.fetchmany(batch_size)
                         if not rows:
                             break
+                        if receipt is not None:
+                            receipt.add(rows)
                         if step.name == "ad_budget_snapshot":
                             # The source can retain only its newest day. Replace
                             # returned partitions once; keep absent local days.
@@ -3873,7 +3769,9 @@ def execute_source_load_step(
 
             if step.name == "product_performance_daily":
                 validate_product_performance_result(target_conn, schemas, params)
-            if step.name in {"ad_budget_snapshot", "limit_price_snapshot"} and affected_rows == 0:
+            # A remote refresh can remove a partition between preflight and the actual copy.
+            # The three required snapshots must never replace a valid date with zero rows.
+            if affected_rows == 0 and step.name in (*SNAPSHOTS, "ad_budget_snapshot", "limit_price_snapshot"):
                 raise RuntimeError(f"{step.name} source returned 0 rows; preserving the last successful snapshot")
             if step.name in {"product_performance_daily", "product_performance_history_sync_batch"}:
                 item = getattr(source_conn, 'shared_product_item', None)
@@ -3882,6 +3780,8 @@ def execute_source_load_step(
                     invalidate(target_conn, schemas.target_schema, params)
             target_conn.commit()
             log_task(target_conn, schemas, step.name, params, "success", affected_rows, started_at)
+            if receipt is not None:
+                print(f"{RECEIPT}{step.name} {receipt.result()}", flush=True)
             print(f"[success] {step.name}: affected_rows={affected_rows}")
             return affected_rows
         except Exception:

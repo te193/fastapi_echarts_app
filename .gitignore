@@ -1,4 +1,5 @@
 .venv/
+.dashboard-releases/
 __pycache__/
 .pytest_cache/
 node_modules/
@@ -34,6 +35,7 @@ country-profile-*.png
 .codegraph-*/
 config/database.ini
 data/page_usage.sqlite3*
+data/page_usage_test.sqlite3*
 
 scripts/dashboard_env.ps1
 scripts/dashboard_env.local.ps1

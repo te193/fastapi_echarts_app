@@ -7,8 +7,8 @@ from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping
 
 from app.services.stockout_historical_operating import RULE_VERSION, evaluate_stockout_history
-from etl.dashboard_daily_update import build_schema_config, connect_target, render_sql
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import build_schema_config, connect_target, render_sql
+from dashboard_core.database import apply_database_ini_env
 
 
 TABLE_NAME = "etl_datasync_test.dashboard_stockout_historical_operating_snapshot"

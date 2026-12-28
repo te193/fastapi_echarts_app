@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
+from .rendering import templates
 from pydantic import BaseModel, Field
 
 from .services.page_usage import page_usage_service
@@ -16,10 +16,7 @@ from . import label_update_policy
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-templates = Jinja2Templates(directory=str(Path(__file__).parent / 'templates'))
-templates.env.globals['label_update_policy'] = label_update_policy
 from . import dashboard_update_policy
-templates.env.globals['dashboard_update_policy'] = dashboard_update_policy
 
 
 class Visit(BaseModel):

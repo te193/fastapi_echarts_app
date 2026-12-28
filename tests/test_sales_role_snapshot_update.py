@@ -66,3 +66,20 @@ def test_period_params_defaults_match_snapshot_contract():
 
 def test_parse_periods_accepts_days_and_d_suffix():
     assert parse_periods("7d,14,30d,30d") == (7, 14, 30)
+
+
+def test_dry_run_is_offline_and_does_not_guess_the_period_end(monkeypatch, capsys):
+    from etl import sales_role_snapshot_update as job
+
+    def offline():
+        raise AssertionError("preview must not query the warehouse")
+
+    monkeypatch.setattr(job, "connect_target", offline)
+    monkeypatch.setattr("sys.argv", ["role", "--dry-run"])
+    job.main()
+    plan = capsys.readouterr().out
+    assert "latest product daily date" in plan and "period_end + 1 day" in plan
+    monkeypatch.setattr("sys.argv", ["role", "--dry-run", "--period-end", "2026-12-31"])
+    job.main()
+    plan = capsys.readouterr().out
+    assert "2026-12-31" in plan and "2027-01-01" in plan

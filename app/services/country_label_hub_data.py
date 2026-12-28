@@ -9,7 +9,7 @@ from threading import RLock
 from typing import Any, Callable
 from urllib.parse import urlencode
 
-from etl.dashboard_daily_update import render_sql
+from dashboard_core.database import render_sql
 
 from .label_hub_data import (
     CACHE_SECONDS, LABEL_DETAIL_TABLE, LABEL_FACT_TABLE, REFUND_MSKU_PREFIX,

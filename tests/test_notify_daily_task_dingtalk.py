@@ -620,3 +620,16 @@ def test_missing_regular_role_alert_preserves_periods_date_and_source():
     ])[0]
     assert "补货销售角色" in message and "dws_标签表汇总" in message
     assert "目标日期=2026-12-27" in message and "缺失周期=180天,365天" in message
+
+
+def test_replenishment_after_partial_preflight_does_not_promise_success(tmp_path):
+    preflight = tmp_path / "preflight.log"
+    preflight.write_text("[failed] source_preflight limit_price_source_current\n", encoding="utf8")
+    payload = json.loads(build_markdown(
+        status="success", stage="replenishment", exit_code=0,
+        run_stamp="20261228_080000", project_root=tmp_path, preflight_stdout=preflight,
+        dashboard_stdout=tmp_path / "dashboard.log", dashboard_stderr=tmp_path / "dashboard.err",
+        replenishment_stdout=tmp_path / "repl.log", replenishment_stderr=tmp_path / "repl.err",
+    ))
+    text = payload["markdown"]["text"]
+    assert "部分上游预检未通过" in text and "全部结束后另行通知" not in text

@@ -17,7 +17,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy_windows.ps1
 - 创建 Windows 定时任务 `DashboardDailyUpdate`
 - 定时任务每天上海时间 `08:30` 执行 `scripts\run_daily_update_task.ps1`
 
-2026-11-05 调整：默认 Python 调度入口的业务源预检最多检查三次；每次未通过后等待 15 分钟，再重试，最多重试两次。任一次通过即继续后续流程，三次均未通过才发送一次失败通知并停止。每次检查的标准和错误日志分别保存为 `.attempt1`／`.attempt2`／`.attempt3` 文件，汇总记录实际检查次数。dry-run 不等待重试、不发送通知。旧 PowerShell `--serial` 恢复入口仍采用原流程。
+启用本机发布包后，Web 和定时任务都从当前选定版本启动。开发目录、Git 标签与已选版本各自独立。详见[看板版本切换与每日 ETL](看板版本切换与每日ETL.md)。
+
+预检最多三次，重试间隔 15 分钟。首次失败提醒等待，最终未通过会发失败通知。只有完整识别缺项时，无依赖的任务才可继续。日志分别保留每次尝试和最终结果。预演跳过等待、业务写入和通知。
 
 ## 常用命令
 
@@ -39,22 +41,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy_windows.ps1
 .\scripts\run_daily_update_task.ps1
 ```
 
-PowerShell 启动脚本不可用时，可使用独立的 Python 汇总调度入口：
+用正式入口预演已选版本。
 
-```powershell
-python -m etl.daily_update_runner
-```
+~~~powershell
+.\scripts\run_daily_update_task.ps1 --dry-run --no-notify
+~~~
 
-只做流程验证，不写业务结果表、不发送钉钉通知：
-
-```powershell
-python -m etl.daily_update_runner --dry-run
-```
-
-Python 调度器不执行 PowerShell 脚本，会独立加载看板环境配置。当前顺序为：
-业务源预检、补货必需输入、补货、补货追踪、产品表现历史、销售角色、返厂品、
-晚到的定价及其他分析、本地标签、断货前历史经营结果，并为每一步生成独立日志。
-补货成功立即通知钉钉；全部步骤成功后再通知全部完成。远端标签结果不再作为预检条件。
+每日任务依次执行上游预检、公共快照、补货、补货追踪和产品历史修正，再并行执行销售角色和定价。补货依赖业务日的 90、180、365 天销售角色。历史冻结任务不随每日链路重启。补货成功立即发送阶段通知，全部必需任务成功后才发送整批完成通知。
 定价后段会等待当天源任务成功，09:30 仍未就绪则失败通知。
 依赖核对及原 08:00 调度的历史验证记录见[每日任务补货优先与分阶段通知](2026-10-14-每日任务补货优先与分阶段通知.md)；当前默认启动时间以上文 08:30 为准。
 

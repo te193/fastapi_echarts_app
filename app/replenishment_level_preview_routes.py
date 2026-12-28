@@ -4,7 +4,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from urllib.parse import urlencode
 
 from .services.replenishment_level_preview import preview_service
@@ -13,7 +13,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.get('/replenishment-level-preview', response_class=HTMLResponse)
+@router.get('/replenishment-level-preview', response_class=RedirectResponse)
 def replenishment_level_preview_page(request: Request):
     params = dict(request.query_params)
     for old, new in [('country', 'site'), ('new_level', 'level')]:

@@ -84,7 +84,7 @@ class ExportHeaderTests(unittest.TestCase):
             "导出标注": "逐项列出本行实际触发的提醒；颜色、边框及触发条件详见最后的“颜色与标注说明”Sheet。标注不修改补货数量。",
         }
 
-        with patch("app.main.replenishment_service", FakeReplenishmentExportService()):
+        with patch("app.replenishment_routes.replenishment_service", FakeReplenishmentExportService()):
             response = self.client.get("/api/replenishment/export")
 
         self.assertEqual(response.status_code, 200)

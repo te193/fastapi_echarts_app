@@ -81,6 +81,10 @@ def atomic_json_write(path, value):
 _RESULT = re.compile(r'^\[success\]\s+([A-Za-z0-9_.-]+):.*?\b(?:affected_rows|rows)=(\d+)\b')
 _IDENTITY = re.compile(r'[\w.:-]{1,160}', re.UNICODE)
 _EVENT_FIELDS = {
+    'replenishment_sql': ('done', 'total'),
+    'replenishment_stage': (),
+    'preflight_attempt': ('done', 'total'),
+    'preflight_wait': ('done', 'total'),
     'scope_ready': ('done', 'total'),
     'traffic_block': ('objects',),
     'source_delta_copy': ('rows',),

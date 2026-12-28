@@ -161,7 +161,11 @@
       if (controller) controller.abort();
     }, settings.timeoutMs);
     return fetch(url.toString(), controller ? { signal: controller.signal, cache: "no-store" } : { cache: "no-store" }).then(function (response) {
-      if (!response.ok) throw new Error("Request failed: " + response.status);
+      if (!response.ok) {
+        var error = new Error("Request failed: " + response.status);
+        error.status = response.status;
+        throw error;
+      }
       return response.json();
     }).finally(function () {
       clearTimeout(timeoutId);

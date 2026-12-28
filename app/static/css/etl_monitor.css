@@ -1,0 +1,132 @@
+body[data-page="etl_monitor"] { min-width: 0; }
+.etl-head .theme-stage { overflow: clip; overflow-clip-margin: 7px; margin-inline-start: 4px; }
+.etl-controls { margin-inline-start: auto; }
+.etl {
+  max-width: 1520px;
+  margin: 0 auto;
+  color: var(--text);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.etl [hidden] { display: none; }
+.etl-head, .etl-controls, .etl-controls label, .etl-section-title, .etl-footer, .etl-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.etl-head { margin-bottom: 22px; align-items: end; }
+.etl-head h1 { margin: 5px 0 0; font-size: 26px; }
+.etl-back { color: var(--brand); font-weight: 600; font-size: 13px; }
+.etl-back:hover { text-decoration: underline; }
+.etl-controls label, .etl-footer, .etl-section-title > span, .etl-hint, .etl-job small, .etl-avg,
+.etl-source code, .etl-source div span, #runMetrics > div > span { color: var(--muted); font-size: 12px; }
+.etl-controls select {
+  max-width: 100%; height: 39px; padding: 0 12px; background: var(--panel-solid);
+  color: var(--text); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 14px;
+}
+.etl-controls .ghost-button { display: inline-flex; align-items: center; gap: 6px; min-height: 39px; }
+.etl-controls button:disabled { opacity: .65; cursor: wait; }
+.etl-message, .etl-card {
+  min-width: 0;
+  padding: 19px 22px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 5px 18px rgb(23 54 96 / 4%);
+}
+.etl-grid, .etl-left { display: grid; gap: 16px; align-items: start; }
+.etl-left { min-width: 0; }
+.etl-grid { grid-template-columns: minmax(0, 2fr) minmax(340px, 1fr); margin: 16px 0; }
+.etl-section-title { margin-bottom: 12px; }
+.etl h2 { margin: 0; font-size: 17px; }
+#runMetrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 20px; }
+#runMetrics > div { display: grid; gap: 6px; }
+#runMetrics > div:not(:first-child) { padding-left: 8%; border-left: 1px solid var(--line); }
+#runMetrics strong { font-size: clamp(19px, 1.55vw, 26px); line-height: 1.35; }
+#runMetrics small { color: var(--muted); font-size: .68em; }
+.etl [data-status] { --tone: var(--muted); }
+.etl [data-status="running"], .etl [data-status="reused"] { --tone: var(--brand); }
+.etl [data-status="success"] { --tone: color-mix(in srgb, var(--teal) 76%, var(--text)); }
+.etl [data-status="failed"] { --tone: color-mix(in srgb, var(--danger) 83%, var(--text)); }
+.etl [data-status="stale"], .etl [data-status="warning"] { --tone: color-mix(in srgb, var(--warn) 78%, var(--text)); }
+.etl-badge {
+  display: inline-flex; align-items: center; justify-self: start; width: fit-content; white-space: nowrap;
+  padding: 4px 9px; border-radius: 7px; font-size: 12px; font-weight: 650;
+  color: var(--tone); background: color-mix(in srgb, var(--tone) 9%, transparent);
+}
+#runMetrics .etl-badge { padding: 0; font-size: inherit; gap: 10px; background: none; }
+#runMetrics .etl-badge::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+#runProblems:not(:empty) {
+  margin-top: 18px; padding: 12px 15px; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 8%, transparent); line-height: 1.65;
+}
+.etl-issue { display: flex; flex-wrap: wrap; gap: 4px 14px; overflow-wrap: anywhere; }
+#runProblems p, .etl-hint { font-size: 12px; line-height: 1.6; margin: 6px 0 0; color: var(--muted); }
+.etl-step {
+  display: grid; grid-template-columns: minmax(170px, 1.25fr) 70px minmax(60px, 1fr) 112px 112px;
+  align-items: center; gap: 10px; padding: 12px 0; min-height: 53px;
+  border-top: 1px solid var(--line); font-size: 13px;
+}
+.etl-label { color: var(--muted); min-height: 0; font-size: 12px; border: none; padding-top: 4px; }
+.etl-step > :nth-child(n+4) { text-align: right; }
+.etl-job { display: flex; gap: 12px; align-items: center; }
+.etl-job > span { font-size: 12px; color: var(--muted); }
+.etl-job small { display: block; margin-top: 3px; overflow-wrap: anywhere; }
+.etl-track { position: relative; height: 8px; background: color-mix(in srgb, var(--line) 55%, transparent); border-radius: 6px; overflow: hidden; }
+.etl-track i { position: absolute; min-width: 3px; height: 100%; background: var(--tone); border-radius: 6px; }
+.etl-source {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 4px 8px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px;
+}
+.etl-source div span { display: inline-block; margin-left: 10px; }
+.etl-source code, .etl-source small { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.etl-source small { color: var(--tone); font-size: 12px; }
+.etl-notice { font-size: 13px; padding: 8px 0; border-top: 1px solid var(--line); }
+#historyBars { display: flex; gap: 6px; overflow-x: auto; padding: 3px; }
+#historyBars button {
+  display: flex; flex-direction: column; justify-content: end; align-items: center; flex: 1 0 56px;
+  height: 94px; padding: 7px 4px; gap: 6px; font-size: 12px; color: var(--muted);
+  border: 1px solid transparent; border-radius: 8px; background: transparent; cursor: pointer;
+}
+#historyBars button:is(:hover, [aria-pressed="true"]) {
+  color: var(--brand); background: color-mix(in srgb, var(--brand) 7%, transparent);
+}
+#historyBars button[aria-pressed="true"] { border-color: var(--brand); font-weight: 650; }
+#historyBars i { width: 40%; max-width: 40px; border-radius: 4px 4px 0 0; background: var(--tone); }
+.etl-footer { margin: 14px 0; }
+@media (max-width: 1260px) {
+  .etl-grid { grid-template-columns: 1fr; }
+  #runSources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+}
+@media (max-width: 910px) {
+  #runMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #runMetrics > div:nth-child(3) { padding: 0; border: 0; }
+  .etl-step { grid-template-columns: minmax(140px, 1fr) 68px 100px 100px; }
+  .etl-step > :nth-child(3) { display: none; }
+}
+@media (max-width: 650px) {
+  body[data-page="etl_monitor"] .page-shell { width: calc(100% - 18px); }
+  .etl-head h1 { font-size: 21px; }
+  .etl-head .theme-stage { order: 1; }
+  .etl-head .etl-controls { order: 2; }
+  .etl-controls { gap: 6px; width: 100%; flex-wrap: nowrap; }
+  .etl-controls label { min-width: 0; gap: 4px; }
+  .etl-controls select { padding: 0 4px; font-size: 13px; }
+  .etl-controls .ghost-button { flex-shrink: 0; align-self: end; padding: 0 10px; }
+  .etl-card { padding: 13px 11px; }
+  .etl-step { grid-template-columns: minmax(0, 1fr) 62px 76px; gap: 5px; font-size: 12px; }
+  .etl-step > :nth-child(5), .etl-job > span { display: none; }
+  #runSources { display: block; }
+  #runMetrics > div { overflow-wrap: anywhere; }
+  #runMetrics strong { font-size: 17px; }
+  .etl-issue { font-size: 13px; }
+}
+
+@media (max-width: 400px) {
+  .etl-step { grid-template-columns: minmax(0, 1fr) 56px 62px; }
+  .etl-step .etl-badge { padding-inline: 5px; }
+  .etl-head .theme-stage { --switch-scale: .11; }
+}
+.etl-omission { color: var(--muted); font-size: 12px; margin: 3px 0; }

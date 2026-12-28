@@ -71,20 +71,13 @@ http://127.0.0.1:8000
 
 ```powershell
 .\scripts\release_app_version.ps1 -TagName app-v2026-06-10-summary-page -ReleaseBranch release
-.\scripts\run_web_server.ps1
 ```
+
+6. Git 标签保存源码版本。按[看板版本切换与每日 ETL](../部署/看板版本切换与每日ETL.md)构建、验证并选定本机版本，再重启服务、核对健康接口和任务预演结果。
 
 ## 回退应用版
 
-如果发布后异常，切回上一个 tag：
-
-```powershell
-git switch release
-git reset --hard <上一个app-v标签>
-.\scripts\run_web_server.ps1
-```
-
-注意：`git reset --hard` 会丢弃当前未提交改动。执行前必须确认没有需要保留的工作。
+启用本机发布包后，先确认上一个包的版本号，再执行上述文档的回退步骤。工作区和未提交改动保留。只有 Git 标签时，在独立工作树检出并验证旧版本，避免覆盖当前目录。
 
 ## 快速本地测试版
 

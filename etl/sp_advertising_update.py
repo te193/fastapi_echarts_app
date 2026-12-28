@@ -15,7 +15,7 @@ from typing import Any, Iterable
 import pymysql
 from pymysql.cursors import DictCursor, SSDictCursor
 
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import apply_database_ini_env
 
 
 TASK_NAME = "sp_advertising_update"

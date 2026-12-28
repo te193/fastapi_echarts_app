@@ -214,8 +214,13 @@ def test_delete_is_adjacent_to_insert_after_work_ddl():
     assert "dashboard_replenishment_regular_stage" in "\n".join(update.DDL_STATEMENTS)
 
 
+@pytest.mark.parametrize("scheduled", [False, True])
 @pytest.mark.parametrize("flag,expected", [([], False), (["--legacy-regular"], True)])
-def test_cli_passes_source_and_preserves_trial_inputs_in_both_modes(monkeypatch, flag, expected):
+def test_cli_passes_source_and_preserves_trial_inputs_in_both_modes(monkeypatch, flag, expected, scheduled):
+    if scheduled:
+        monkeypatch.setenv("DASHBOARD_RUN_STAMP", "20261222_083002")
+    else:
+        monkeypatch.delenv("DASHBOARD_RUN_STAMP", raising=False)
     target, source = MagicMock(), MagicMock()
     execute = MagicMock()
     monkeypatch.setattr(sys, "argv", ["replenishment_update", "--steps", "replenishment_result",
@@ -227,9 +232,11 @@ def test_cli_passes_source_and_preserves_trial_inputs_in_both_modes(monkeypatch,
     monkeypatch.setattr(update, "connect_source", lambda: source)
     monkeypatch.setattr(update, "execute_source_load_step", lambda *a: None)
     monkeypatch.setattr(update, "sync_oversea_inventory", lambda *a: None)
-    monkeypatch.setattr(update, "load_trial_advice", lambda *a: ["302"])
+    load = MagicMock(return_value=["302"])
+    monkeypatch.setattr(update, "load_trial_advice", load)
     monkeypatch.setattr(update, "execute_sql_step", execute)
     update.main()
+    load.assert_called_once_with(source, date(2026, 12, 21), require_coverage=scheduled)
     execute.assert_called_once()
     assert execute.call_args.kwargs == {
         "trial_advice": ["302"], "regular_source": source, "legacy_regular": expected,
@@ -263,7 +270,8 @@ def test_incomplete_write_is_fatal():
     conn.commit.assert_not_called()
 
 
-@pytest.mark.parametrize("legacy,fail", [(False, ""), (True, ""), (False, "missing"), (False, "empty")])
+@pytest.mark.parametrize("legacy,fail", [(False, ""), (True, ""), (False, "missing"), (False, "empty"),
+                                         (False, "audit"), (False, "metrics"), (False, "publication")])
 def test_order_and_rollback(monkeypatch, legacy, fail):
     events = []
     conn, cursor = _connection([] if fail == "empty" else [_row()])
@@ -273,7 +281,7 @@ def test_order_and_rollback(monkeypatch, legacy, fail):
     def build(connection, schemas, params, *, source_conn):
         assert source_conn is source and connection is conn and schemas is SCHEMAS
         events.append("regular")
-        return [] if fail else [_decision(_row())]
+        return [] if fail in ("missing", "empty") else [_decision(_row())]
 
     monkeypatch.setitem(sys.modules, "etl.regular_replenishment", SimpleNamespace(build_regular_decisions=build))
     monkeypatch.setattr(update, "build_replenishment_result_statements", lambda _: ["insert into base"])
@@ -285,21 +293,30 @@ def test_order_and_rollback(monkeypatch, legacy, fail):
         cursor.fetchone.side_effect = [None, {"row_count": 0}, {"candidate_count": 0, "allowed_count": 0}]
     else:
         monkeypatch.setattr(update, "validate_replenishment_result", lambda *a: 1)
-    monkeypatch.setattr(update, "refresh_clearance_audit", lambda *a: None)
-    monkeypatch.setattr(update, "log_task", lambda *a: None)
+    def stage(name):
+        def perform(*args, **kwargs):
+            events.append(name)
+            if name == fail:
+                raise ValueError("fault injection")
+            return 1
+        return perform
+    monkeypatch.setattr(update, "refresh_clearance_audit", stage("audit"))
+    monkeypatch.setattr(update, "_country_metrics_in_transaction", stage("metrics"))
+    monkeypatch.setattr(update, "record_publication", stage("publication"))
+    monkeypatch.setattr(update, "log_task", lambda *a, **kw: None)
     conn.commit.side_effect = lambda: events.append("commit")
 
     def run():
         update.execute_sql_step(conn, SCHEMAS, update.STEPS["replenishment_result"], PARAMS,
                                 trial_advice=[{}], regular_source=source, legacy_regular=legacy)
+    expected = ["advance", "trial", "audit", "metrics", "publication", "commit"]
     if fail:
         with pytest.raises(RuntimeError if fail == "empty" else ValueError):
             run()
         conn.rollback.assert_called_once()
         conn.commit.assert_not_called()
-        assert events == ["regular"]
+        assert events == ["regular"] + (expected[:expected.index(fail)+1] if fail in expected else [])
     else:
         run()
-        expected = ["advance", "trial", "commit"]
         assert events == (expected if legacy else ["regular", *expected])
         assert cursor.executemany.called == (not legacy)

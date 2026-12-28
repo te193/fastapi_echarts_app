@@ -109,7 +109,7 @@ def test_restart_preserves_events_and_observation_start(store):
 def test_registry_covers_every_existing_html_route():
     root = Path(__file__).resolve().parents[1]
     paths = set()
-    for filename in ('app/main.py', 'app/label_analysis_routes.py', 'app/page_usage_routes.py'):
+    for filename in [root / 'app/main.py', *sorted((root / 'app').glob('*_routes.py'))]:
         tree = ast.parse((root / filename).read_text(encoding='utf-8-sig'))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'get':

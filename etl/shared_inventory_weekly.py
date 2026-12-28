@@ -57,7 +57,7 @@ def current_week_insert_sql():
 
 
 def load_signatures(conn, schemas, params):
-    from etl.dashboard_daily_update import render_sql
+    from dashboard_core.database import render_sql
     with conn.cursor() as cursor:
         cursor.execute(render_sql(signature_sql(), schemas), params)
         rows = cursor.fetchall()
@@ -72,14 +72,15 @@ def load_signatures(conn, schemas, params):
 
 
 def load_saved(conn, schemas):
-    from etl.dashboard_daily_update import render_sql
+    from dashboard_core.database import render_sql
     with conn.cursor() as cursor:
         cursor.execute(render_sql(f"select week_start,signature from {STATE_TABLE} where contract_version=%s", schemas), (CONTRACT_VERSION,))
         return {row['week_start']: row['signature'] for row in cursor.fetchall()}
 
 
 def refresh(conn, schemas, params, *, current):
-    from etl.dashboard_daily_update import render_sql, INSERT_INVENTORY_WEEKLY_SNAPSHOT_SQL
+    from dashboard_core.database import render_sql
+    from etl.dashboard_daily_update import INSERT_INVENTORY_WEEKLY_SNAPSHOT_SQL
     with conn.cursor() as cursor:
         cursor.execute(render_sql(f"""create table if not exists {STATE_TABLE} (
             week_start date primary key,signature char(64) not null,

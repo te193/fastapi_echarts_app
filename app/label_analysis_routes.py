@@ -4,15 +4,12 @@ from pathlib import Path
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
-from fastapi.templating import Jinja2Templates
+from .rendering import templates
 from .services.label_analysis_service import AnalysisQuery, StaleAnalysis, label_analysis_service
 
 router=APIRouter()
-templates=Jinja2Templates(directory=str(Path(__file__).parent/'templates'))
 from . import label_update_policy
-templates.env.globals['label_update_policy'] = label_update_policy
 from . import dashboard_update_policy
-templates.env.globals['dashboard_update_policy'] = dashboard_update_policy
 logger=logging.getLogger(__name__)
 
 

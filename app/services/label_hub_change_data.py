@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
-from etl.dashboard_daily_update import render_sql
+from dashboard_core.database import render_sql
 
 from .label_hub_data import (
     CACHE_SECONDS,

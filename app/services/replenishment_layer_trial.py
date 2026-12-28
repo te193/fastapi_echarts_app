@@ -1,7 +1,7 @@
 """Original replenishment service with display-layer-only overrides on the trial branch."""
 from .replenishment_data import MAX_PAGE_SIZE, ReplenishmentDataService, parse_day
 from .replenishment_level_preview import build_preview_rows, load_zero_stock_group_evidence
-from etl.replenishment_roles import expression_period, role_aggregate_sql
+from dashboard_core.replenishment_roles import expression_period, role_aggregate_sql
 import re
 
 
@@ -10,6 +10,7 @@ class ReplenishmentLayerTrialService(ReplenishmentDataService):
         conn = super().connect()
         try:
             with conn.cursor() as cursor:
+                cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
                 cursor.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')
         except Exception:
             conn.close()

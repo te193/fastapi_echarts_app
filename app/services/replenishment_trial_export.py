@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pymysql
 
-from etl.replenishment_trial_quantity import fixed_trial_quantity, load_trial_advice
+from dashboard_core.replenishment_inputs import fixed_trial_quantity, load_trial_advice
 
 
 def _key(*values):
@@ -19,13 +19,14 @@ def _advice_index(source_factory, biz_date):
         }
 
 
-def attach_trial_decisions(items, selected_date, source_factory, cached):
+def attach_trial_decisions(items, selected_date, source_factory, cached, *, advice=None, biz_date=None):
     candidates = [row for row in items if not row.get("regular_rule_version")]
     if not candidates:
         return
-    biz_date = selected_date - timedelta(days=1)
+    biz_date = biz_date or selected_date - timedelta(days=1)
     try:
-        advice = cached(("trial_advice", biz_date), lambda: _advice_index(source_factory, biz_date))
+        if advice is None:
+            advice = cached(("trial_advice", biz_date), lambda: _advice_index(source_factory, biz_date))
     except (pymysql.MySQLError, OSError, ValueError):
         # Missing or ambiguous upstream data must never change a saved decision.
         return
@@ -45,12 +46,13 @@ def attach_trial_decisions(items, selected_date, source_factory, cached):
             }
 
 
-def attach_trial_export_actions(rows, selected_date, source_factory):
+def attach_trial_export_actions(rows, selected_date, source_factory, *, advice=None, biz_date=None):
     if not rows:
         return
-    biz_date = selected_date - timedelta(days=1)
+    biz_date = biz_date or selected_date - timedelta(days=1)
     try:
-        advice = _advice_index(source_factory, biz_date)
+        if advice is None:
+            advice = _advice_index(source_factory, biz_date)
     except (pymysql.MySQLError, OSError, ValueError):
         advice = {}
 

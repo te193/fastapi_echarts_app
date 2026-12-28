@@ -13,6 +13,7 @@ from etl.dashboard_daily_update import (
     connect_with_retry,
     execute_source_load_step,
 )
+from etl.replenishment_publication import record_publication
 from etl.replenishment_update import (
     SchemaConfig,
     STEPS,
@@ -595,15 +596,13 @@ def promote_test_database(
     try:
         selected_snapshot = snapshot_date or default_snapshot_date(conn, production_schema)
         validate_promotion_source(conn, test_schema, selected_snapshot)
-        ensure_tables(
-            conn,
-            SchemaConfig(
-                target_schema=production_schema,
-                etl_source_schema=os.getenv("DASHBOARD_ETL_SOURCE_SCHEMA", "etl_datasync"),
-                dwd_source_schema=os.getenv("DASHBOARD_DWD_SOURCE_SCHEMA", "dwd_datasync"),
-                pricing_source_schema=os.getenv("DASHBOARD_PRICING_SOURCE_SCHEMA", "temporary_dwd"),
-            ),
+        schemas = SchemaConfig(
+            target_schema=production_schema,
+            etl_source_schema=os.getenv("DASHBOARD_ETL_SOURCE_SCHEMA", "etl_datasync"),
+            dwd_source_schema=os.getenv("DASHBOARD_DWD_SOURCE_SCHEMA", "dwd_datasync"),
+            pricing_source_schema=os.getenv("DASHBOARD_PRICING_SOURCE_SCHEMA", "temporary_dwd"),
         )
+        ensure_tables(conn, schemas)
         params = {"snapshot_date": selected_snapshot}
         conn.begin()
         with conn.cursor() as cursor:
@@ -655,6 +654,11 @@ def promote_test_database(
                         f"Promotion row mismatch for {item.table}: copied={copied}, expected={expected}"
                     )
                 print(f"[verified] promote {item.table}: rows={copied}")
+            cursor.execute(f"select biz_date from {production_schema}.dashboard_replenishment_publication "
+                           "where snapshot_date=%s", (selected_snapshot,))
+            published = cursor.fetchone()
+        if published:
+            record_publication(conn, schemas, dict(params, biz_date=published["biz_date"]))
         conn.commit()
         print(
             f"[success] promoted replenishment snapshot transactionally: "

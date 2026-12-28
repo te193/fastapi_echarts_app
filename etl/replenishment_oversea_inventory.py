@@ -108,7 +108,7 @@ def aggregate_oversea_rows(raw_rows, sellers, snapshot_date):
 
 
 def sync_oversea_inventory(target, source, schemas, params):
-    from etl.dashboard_daily_update import render_sql
+    from dashboard_core.database import render_sql
     with source.cursor() as cursor:
         cursor.execute(TASK_LOG_SQL,params)
         task_rows=cursor.fetchall()

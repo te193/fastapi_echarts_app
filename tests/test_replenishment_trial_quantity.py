@@ -46,7 +46,7 @@ def test_only_current_advice_and_new_inventory_gap_can_replenish(local_store, mo
     conn, schema = local_store
     conn.select_db(schema)
     schemas = SchemaConfig(schema, schema, schema, schema)
-    monkeypatch.setattr("etl.replenishment_trial_quantity.TRIAL_ADVICE_SQL",
+    monkeypatch.setattr("dashboard_core.replenishment_inputs.TRIAL_ADVICE_SQL",
                         TRIAL_ADVICE_SQL.replace("dws_datasync.", f"`{schema}`."))
     with conn.cursor() as cursor:
         cursor.execute("""create temporary table dws_product_operation_status_daily (
@@ -100,6 +100,8 @@ def test_only_current_advice_and_new_inventory_gap_can_replenish(local_store, mo
                 cursor.execute("""insert into dashboard_product_performance_daily
                     values (%s,'欧洲站',%s,%s,%s,1)""", (date(2026,12,day), sku, sku, 1 if day in (9,10) else 90))
     biz = date(2026, 12, 10)
+    with pytest.raises(ValueError, match="缺少 1 条新品采购建议"):
+        load_trial_advice(conn, biz, require_coverage=True)
     advice = load_trial_advice(conn, biz)
     assert len(advice) == 11
     apply_fixed_trial_quantities(conn, schemas, date(2026, 12, 11), advice, biz_date=biz)
@@ -121,6 +123,17 @@ def test_only_current_advice_and_new_inventory_gap_can_replenish(local_store, mo
     assert results["gap"]["daily_avg_sales"] is None
     assert "2026-12-09" in results["gap"]["replenish_block_reason"]
     assert results["disabled"]["replenish_block_reason"] == "禁补店铺"
+
+
+@pytest.mark.parametrize("qty", [None, 0, 100, 200])
+def test_daily_coverage_checks_the_join_even_when_no_purchase_is_advised(qty):
+    source = MagicMock()
+    cursor = source.cursor.return_value.__enter__.return_value
+    row = dict(country_category="欧洲站", store="shop", msku="A", recommended_purchase_qty=qty)
+    cursor.fetchall.side_effect = [[dict(row, advice_matched=1)], [dict(row, advice_matched=0)]]
+    assert load_trial_advice(source, date(2026, 12, 10), require_coverage=True) == [row]
+    with pytest.raises(ValueError, match="缺少 1 条新品采购建议"):
+        load_trial_advice(source, date(2026, 12, 10), require_coverage=True)
 
 
 def test_missing_status_snapshot_is_not_the_same_as_zero_trials():

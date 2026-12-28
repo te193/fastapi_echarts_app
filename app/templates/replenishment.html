@@ -4,6 +4,8 @@
 <link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_layer_trial.css') }}?v=20261224role90">
 <link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_decision.css') }}?v=20261224levels">
 <style>
+  #periodHint a { color:var(--brand); font-weight:650; }
+  #periodHint a:hover { text-decoration:underline; }
   #regularSummary:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin:0 0 16px; }
   #regularSummary .segmented-tabs { display:flex; flex-wrap:wrap; margin:0; border-radius:14px; }
   #regularSummary .regular-totals { display:flex; flex-wrap:wrap; flex-basis:100%; gap:8px 28px; }
@@ -358,7 +360,8 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/replenishment_decision.js') }}?v=20261224levels"></script>
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261224export5"></script>
+<script src="{{ url_for('static', path='js/replenishment_decision.js') }}?v=20261228trace"></script>
+<script src="{{ url_for('static', path='js/replenishment_export.js') }}?v=20261228"></script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261228batch"></script>
 <script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20261224role90"></script>
 {% endblock %}

@@ -18,74 +18,17 @@
     return `<section class="rd-step"><div class="rd-index">0${index}</div><div class="rd-stage">
       <div class="rd-heading"><h3>${title}</h3><span>${aside}</span></div>${body}</div></section>`;
   }
-  function lacksEvidence(d) {
-    return !d?.periods?.[90] || Object.values(d.periods).some(p => p.passed == null)
-      || (d.recent_months || []).some(m => m.passed == null);
-  }
-
-  function isTrial(row) {
-    return !row.regular_rule_version && !!(row.trial_advice || row.trial_fixed_replenish_qty > 0 ||
-      /^新品/.test(row.replenish_block_reason || ""));
-  }
-
-  function stocked(row) {
-    // The display layer is based on available FBA units. Use the original ETL level
-    // at the boundary, as API days may have been rounded to 90.00.
-    if (row.original_level) return row.original_level === "库存充足";
-    return row.level_sort === 4 || row.level_sort === 8 || row.arrival_inventory_support_days > 90;
-  }
-
-  // One explanation for both the grid and the drawer. Keep these strings plain
-  // until rendered, including text from the upstream purchase advice.
-  function decision(row) {
-    const d = row.regular_detail;
-    const a = row.trial_advice;
-    const trial = isTrial(row);
-    const block = row.replenish_block_reason || "";
-    const route = row.regular_route;
-    const result = (label, reason, kind = "stop") => ({label, reason, kind});
-    if (row.replenish_qty > 0) {
-      if (trial) return result("302 · 试销", "", "trial");
-      return route ? result(route === "B" ? "B · 历史优秀" : "C · 近期稳定", "", route === "B" ? "b" : "c") : null;
-    }
-    if (row.moq_status === "below_minimum")
-      return result("未达起订量", `测算 ${num(row.calculated_replenish_qty)} 件，未达到 ${num(row.supplier_moq)} 件起订量。`, "moq");
-    if (row.level_sort === 12 || block === "禁补店铺") return result("禁补店铺", "该店铺已禁补，本链接不生成采购量。");
-    if (block.includes("清货") || block.includes("清仓")) return result("清货禁补", block);
-    if (row.level_sort === 11 || row.level_sort === 13 || block.includes("被跟卖") ||
-        block.includes("合并至主链接") || (row.asin_merge_target && (d?.merged || row.asin_merge_status === "是") &&
-          row.asin_merge_target.toLowerCase() !== `${row.store}/${row.msku}`.toLowerCase())) {
-      return result(row.level_sort === 13 ? "无承接店铺" : "非承接链接",
-        join([block || row.asin_merge_reason || row.level, row.asin_merge_target && "承接链接 " + row.asin_merge_target]));
-    }
-    if (trial && block === "新品期无有效采购建议") {
-      if (!a || a.valid_qty) return result("试销无有效建议", block);
-      if (a.purchase_status === "processing") return result("试销采购处理中", a.reason || block);
-      if (a.prerequisite_met === 0) return result(/未满|尚无完整/.test(a.reason || "") ? "试销观察期未满" : "试销条件未达标", a.reason || block);
-      return result("试销无有效建议", a.reason || block);
-    }
-    if (row.regular_rule_version && !route) {
-      const missing = row.level_sort === 10 || (row.level_sort !== 14 && lacksEvidence(d));
-      return result(missing ? "数据缺失" : "销售角色未达标",
-        row.regular_reason || (missing ? "缺少销售周期或月度记录，无法核实补货资格。" : "本轮未通过常规补货资格检查。"));
-    }
-    if (route && !known(row.daily_sales))
-      return result(row.level_sort === 15 || /合格月/.test(row.regular_reason || "") ? "合格月不足" : "数据缺失", row.regular_reason || "未取得补货日销。");
-    if (block && !["产品组补货目标链接", "跟卖不补货回退原链接", "同ASIN库存充足不补货", "新品到货后库存超过90天"].includes(block))
-      return result("查看限制原因", block);
-    if (row.daily_sales === 0) return result("日销为 0", "快照补货日销为 0，本轮没有新增需求。");
-    if (stocked(row)) return result("到货库存充足", "预计到货时库存仍可支撑超过 90 天，本轮不新增采购。", "stock");
-    return result("查看未补原因", row.regular_reason || block || "快照未记录具体拦截原因，无法确认本轮未补的原因。");
-  }
+  // The server classifies saved evidence once, including the original unrounded stock level.
+  function decision(row) { return row.decision || null; }
 
   function brief(row, info) {
     if (!info.reason) return "";
     const periods = row.regular_detail?.periods || {};
-    if (info.label === "数据缺失") {
+    if (info.code === "missing") {
       const span = Object.keys(periods).find(n => periods[n].passed == null && known(periods[n].observed_days));
       if (span) return `近 ${span} 天仅有 ${num(periods[span].observed_days)} 天记录`;
     }
-    if (info.label === "销售角色未达标") {
+    if (info.code === "role_failed") {
       const span = [180, 365].find(n => periods[n]?.passed === false);
       if (span) return `近 ${span} 天角色未达标`;
     }
@@ -119,7 +62,7 @@
     const route = row.regular_route;
     const positive = row.replenish_qty > 0;
     const suspended = positive && row.sales_status === "停售中";
-    const missing = !route && lacksEvidence(d);
+    const missing = decision(row)?.code === "missing";
     const phase = trial ? "302 试销" : route === "B" ? "历史优秀" : route === "C" ? "近期稳定" :
       row.level_sort === 14 ? "销售角色未达标" : missing ? "数据缺失" : "未通过资格";
     const action = suspended ? "停售理论量" : positive ? "建议补货" : "本轮不补";
@@ -280,7 +223,7 @@
     const calc = row.calculated_replenish_qty;
     const qty = row.replenish_qty;
     // The API rounds days for display. Preserve the ETL classification at the 90-day boundary.
-    const sufficient = stocked(row);
+    const sufficient = decision(row)?.stocked;
     const group = d.merged || row.asin_merge_status === "是";
     const blocked = [11,12,13].includes(row.level_sort) || (group && (!row.asin_merge_target || row.asin_merge_target.toLowerCase() !== `${row.store}/${row.msku}`.toLowerCase()));
     const ok = known(days) && !sufficient && !blocked && row.daily_sales>0;
@@ -310,8 +253,9 @@
     return stage(trial ? 2 : 4, trial ? "试销补货测算" : "库存与补货量",action,`${context}<div class="rd-facts rd-stock">${cells}</div>${parts}${formula}<div class="rd-foot">日销、天数及货值按原始精度计算，页面显示值已四舍五入。</div>`);
   }
   function render(area,row) {
+    if (!decision(row)) { area.textContent = "本批未保存补货依据。"; return; }
     const d=row.regular_detail || {};
-    const trial = isTrial(row);
+    const trial = decision(row)?.trial;
     const route=row.regular_route;
     area.className="rd-view " + (trial ? "rd-trial" : route==="C" ? "rd-c" : route==="B" ? "rd-b" : "rd-stop");
     let content = verdict(row,d,trial);
@@ -344,5 +288,5 @@
       if(opening) proof.innerHTML=monthProof(m,(d.selected_months||[]).some(v=>v.month===m.month),route);
     };
   }
-  window.replenishmentDecision = {render, lacksEvidence, decision, brief};
+  window.replenishmentDecision = {render, decision, brief};
 }());

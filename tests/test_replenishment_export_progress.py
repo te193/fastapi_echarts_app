@@ -42,7 +42,7 @@ def test_active_counters_are_isolated_and_cleaned_on_failure_and_success():
         assert client.get(url, headers=key).status_code == 409
     assert status() == {"stage": "unavailable"}
 
-    with patch.object(main, "replenishment_service") as service:
+    with patch("app.replenishment_routes.replenishment_service") as service:
         service.get_export_payload.side_effect = RuntimeError("private database information")
         failed = client.get(url, headers=key)
         assert failed.status_code == 500 and "无法读取补货明细" in failed.json()["detail"]

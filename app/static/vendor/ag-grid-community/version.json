@@ -1,0 +1,13 @@
+{
+  "name": "ag-grid-community",
+  "version": "37.0.0",
+  "license": "MIT",
+  "tarball": "https://registry.npmjs.org/ag-grid-community/-/ag-grid-community-37.0.0.tgz",
+  "integrity": "sha512-SE0FIZf7ThOEpxWdPjvf4extYWeMpCL9h/4r+m8On83SAzAeOo6Qss3AUNAYwQ+d4H1bsC5RNEaGwlTsm00KHg==",
+  "files": [
+    "dist/ag-grid-community.min.js",
+    "styles/ag-grid.css",
+    "styles/ag-theme-quartz.css",
+    "LICENSE.txt"
+  ]
+}

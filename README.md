@@ -3,7 +3,8 @@
 ## 目录
 
 - `app/`：FastAPI 应用、模板、静态资源
-- `etl/`：数据更新 Python 逻辑，更新策略保持不变
+- `dashboard_core/`　看板与 ETL 共用的配置、依赖和补货规则
+- `etl/`　数据同步、计算、发布与续跑校验
 - `scripts/`：Windows 部署、启动、定时任务脚本
 - `docs/`：指标口径、更新方案、部署说明
 - `logs/`：ETL 执行日志
@@ -18,7 +19,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy_windows.ps1
 ```
 
-部署脚本会创建或复用 `.venv`，安装依赖，加载本地库和远程只读库配置，测试连接，并创建每天早上 `10:00` 执行的 Windows 定时任务 `DashboardDailyUpdate`。
+部署脚本会创建或复用 `.venv`，安装依赖，加载本地库和远程只读库配置，测试连接，并创建每天早上 `08:30` 执行的 Windows 定时任务 `DashboardDailyUpdate`。
 
 更多参数见 [Windows 部署说明](docs/项目运维/部署/windows_deploy.md)。
 
@@ -29,6 +30,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy_windows.ps1
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 ```
+
+## 正式版本与运行状态
+
+[看板版本切换与每日 ETL](docs/项目运维/部署/看板版本切换与每日ETL.md) 说明构建、回退、预演和失败续跑。启用发布包后，正式 Web 和计划任务在启动时选择同一份代码。只改工作区或 Git 分支不会改变已选版本。打开 [ETL 运行监控](http://127.0.0.1:8000/etl-monitor) 可查询进度、依赖和通知记录。
 
 ## 手动启动
 
@@ -74,20 +79,13 @@ cd .worktrees\dashboard-test
 .\scripts\run_daily_update_task.ps1
 ```
 
-如果 PowerShell 启动脚本不可用，可以直接运行独立的 Python 汇总调度器：
+只检查选定版本的执行计划，跳过业务写入和通知。
 
-```powershell
-python -m etl.daily_update_runner
-```
+~~~powershell
+.\scripts\run_daily_update_task.ps1 --dry-run --no-notify
+~~~
 
-只验证完整流程、不写业务结果表且不发送钉钉通知：
-
-```powershell
-python -m etl.daily_update_runner --dry-run
-```
-
-两个入口执行相同的每日 ETL 顺序。Python 入口会显示每一步的开始时间、
-完成状态、耗时和日志位置，失败时立即停止必需步骤并保留原退出码。
+开发目录可直接执行 `python -m etl.daily_update_runner --dry-run`。这个入口使用当前工作目录的代码。需要实跑时，先确认数据库、上游日期和任务锁。调度器会记录每一步的耗时、日志、失败依赖和补货发布状态。
 
 数据更新策略：
 

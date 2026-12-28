@@ -677,7 +677,7 @@ def _format_failure_summary(
 
     completed_lines = []
     if stage == "source_preflight":
-        completed_lines.append("- 远端数据预检：未通过，已停止后续 ETL")
+        completed_lines.append("- 远端数据预检：未通过，依赖缺失数据的步骤已暂停。其他步骤进度请查看运行监控。")
     elif _core_count(dashboard_detail, "product_performance") > 0:
         completed_lines.append(f"- 商品表现：已更新到 {_format_month_day(biz_date)}")
     else:
@@ -862,7 +862,9 @@ def build_markdown(
             f"- 补货结果：{_format_number(result_count)} 条" if result_count else "- 补货结果：已完成，条数见补货页面。",
             "- 国家维度补货明细：已完成。",
             "- 补货主数据已更新，可以查看和导出。",
-            "- 补货追踪及其他启用的后续步骤继续执行，全部结束后另行通知。",
+            ("- 补货主数据已发布，部分上游预检未通过。其他步骤请查看 ETL 运行监控。"
+             if any(line.startswith("[failed] source_preflight ") for line in _read_lines(preflight_stdout))
+             else "- 补货追踪及其他启用的后续步骤继续执行，全部结束后另行通知。"),
         ])
     elif is_success:
         lines.extend(

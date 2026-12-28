@@ -57,6 +57,7 @@ const origin = process.env.PREVIEW_URL || "http://127.0.0.1:8000";
     await checkLayout();
     assert.equal(requests.length,1);
     assert.ok(requests[0].url().includes("keyword=QP115a"));
+    assert.ok(new URL(requests[0].url()).searchParams.get("batch_id"));
     assert.ok(!requests[0].url().includes("page_size"));
     console.log("PASS: repeated mouse clicks and Enter sent one export");
     release();

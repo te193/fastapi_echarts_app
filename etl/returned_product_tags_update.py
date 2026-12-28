@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterable
 
-from etl.dashboard_daily_update import connect_target
+from dashboard_core.database import connect_target
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

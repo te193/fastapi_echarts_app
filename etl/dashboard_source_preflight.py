@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from dashboard_core.daily_plan import PREFLIGHT_PREFIX
 from dataclasses import dataclass
 from datetime import date
 import sys
@@ -15,7 +17,7 @@ from etl.dashboard_daily_update import (
     render_sql,
 )
 from etl.regular_replenishment import LABEL_SOURCE_SQL, PERIODS
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import apply_database_ini_env
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,9 @@ def check_source_readiness(
         print(f"{prefix} source_preflight {result.name}: {result.counts()}")
 
     if failed:
+        readiness = {r.name: r.ready for r in results}
+        # A skipped 302 check must not release its consumer when the parent is missing.
+        print(PREFLIGHT_PREFIX + json.dumps({c.name: readiness.get(c.name, False) for c in checks}))
         detail = "; ".join(f"{result.name} {result.counts()}" for result in failed.values())
         raise PreflightFailure(
             "Remote source preflight failed: "
@@ -257,6 +262,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--period-days", type=int, default=DEFAULT_PERIOD_DAYS)
     parser.add_argument("--product-refresh-days", type=int, default=DEFAULT_PRODUCT_REFRESH_DAYS)
     parser.add_argument("--product-full-load", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--legacy-regular", action="store_true",
                         help="Omit sales roles only for the legacy replenishment comparison.")
     args, unknown = parser.parse_known_args()
@@ -283,6 +289,9 @@ def main() -> int:
     schemas = build_schema_config()
     checks = tuple(c for c in SOURCE_READINESS_CHECKS if not args.legacy_regular or c != ROLE_CHECK)
     print_plan(params, schemas, checks)
+    if args.dry_run:
+        print("[plan] source_preflight: no connections or writes")
+        return 0
     try:
         with connect_source() as source_conn:
             check_source_readiness(source_conn, schemas, params, checks)

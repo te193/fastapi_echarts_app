@@ -50,4 +50,5 @@ git tag -a $TagName -m $Message
 Assert-NativeExitCode "Creating release tag"
 
 Write-Host "Release tag created: $TagName"
-Write-Host "Restart the application server with .\scripts\run_web_server.ps1"
+Write-Host "This Git tag does not switch the local runtime."
+Write-Host "Use scripts\dashboard_release.py build, verify and activate before restarting Web."

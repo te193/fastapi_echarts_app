@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from dashboard_core.runtime import db_ini
 from typing import Any, Mapping
 
 import pymysql
@@ -130,7 +131,7 @@ def governance_where(filters: GovernanceFilters, alias: str = "") -> tuple[str, 
 class SpGovernanceService:
     def __init__(self) -> None:
         config = configparser.ConfigParser()
-        config.read(Path(__file__).resolve().parents[2] / "config" / "database.ini", encoding="utf-8")
+        config.read(db_ini(Path(__file__).resolve().parents[2]), encoding="utf-8")
         section = config["target"] if config.has_section("target") else {}
         import os
 

@@ -13,7 +13,7 @@ from typing import Any, Mapping
 import pymysql
 from pymysql.cursors import DictCursor
 
-from etl.replenishment_update import apply_database_ini_env
+from dashboard_core.database import apply_database_ini_env
 
 from etl.sp_advertising_recommendations import business_key
 

@@ -12,8 +12,10 @@
       }
     } catch { /* Storage can be disabled in a private browsing session. */ }
   </script>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community/styles/ag-grid.css">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community/styles/ag-theme-quartz.css">
+  {% if page != "etl_monitor" %}
+  <link rel="stylesheet" href="{{ url_for('static', path='vendor/ag-grid-community/ag-grid.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='vendor/ag-grid-community/ag-theme-quartz.css') }}">
+  {% endif %}
   <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=20260818rolegrid1">
   {% block extra_head %}{% endblock %}
   {% if (label_update_policy.LABEL_UPDATES_FROZEN and page in ['label_hub', 'country_label_hub', 'label_analysis']) or (dashboard_update_policy.DASHBOARD_UPDATES_FROZEN and page in dashboard_update_policy.FROZEN_PAGE_IDS) %}
@@ -143,12 +145,16 @@
           </section>
         </nav>
 
+        <a class="nav-v2-link {% if page == 'etl_monitor' %}active{% endif %}" href="/etl-monitor">
+          <span class="nav-v2-icon">监</span>
+          <span><strong>ETL 运行监控</strong><small>更新进度 / 数据预检 / 通知</small></span>
+        </a>
         <a class="nav-v2-link {% if page == 'page_usage' %}active{% endif %}" href="/page-usage">
           <span class="nav-v2-icon">访</span>
           <span><strong>页面使用统计</strong><small>页面访问 / 使用情况</small></span>
         </a>
         <p class="nav-v2-empty" hidden>没有匹配的页面</p>
-        <p class="nav-v2-note">页面较多时可搜索定位</p>
+        <p class="nav-v2-note">页面较多时可搜索定位{% if release_version and release_version != "dev" %} · 版本 {{ release_version[:8] }}{% endif %}</p>
       </div>
     </aside>
 
@@ -198,12 +204,12 @@
 
   {% block overlay %}{% endblock %}
 
-  {% if page != 'page_usage' %}
-  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/ag-grid-community/dist/ag-grid-community.min.js"></script>
+  {% if page not in ('page_usage', 'etl_monitor') %}
+  <script src="{{ url_for('static', path='vendor/echarts/echarts.min.js') }}"></script>
+  <script src="{{ url_for('static', path='vendor/ag-grid-community/ag-grid-community.min.js') }}"></script>
   {% endif %}
   <script src="{{ url_for('static', path='js/common.js') }}?v=20260818labeltimeout1"></script>
-  {% if page != 'page_usage' %}
+  {% if page not in ('page_usage', 'etl_monitor') %}
   <script src="{{ url_for('static', path='js/ag_grid_helper.js') }}?v=20260604a"></script>
   {% endif %}
   {% block scripts %}{% endblock %}

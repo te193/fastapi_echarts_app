@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from dashboard_core.runtime import db_ini
 from typing import Any, Mapping
 
 import pymysql
@@ -214,7 +215,7 @@ def csv_cell(field: str, value: Any) -> Any:
 class AdPerformanceService:
     def __init__(self) -> None:
         config = configparser.ConfigParser()
-        config.read(Path(__file__).resolve().parents[2] / "config" / "database.ini", encoding="utf-8")
+        config.read(db_ini(Path(__file__).resolve().parents[2]), encoding="utf-8")
         target = config["target"] if config.has_section("target") else {}
         self.settings = dict(
             host=os.getenv("DASHBOARD_DB_HOST", os.getenv("MYSQL_HOST", target.get("host", "127.0.0.1"))),

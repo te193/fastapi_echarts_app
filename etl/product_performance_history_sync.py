@@ -14,7 +14,7 @@ from etl.dashboard_daily_update import (
     log_task,
     render_sql,
 )
-from etl.replenishment_update import apply_database_ini_env, parse_day
+from dashboard_core.database import apply_database_ini_env, parse_day
 
 
 DEFAULT_HISTORY_DAYS = 381

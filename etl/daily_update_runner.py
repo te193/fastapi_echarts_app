@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -15,7 +15,10 @@ from contextlib import suppress
 import time
 from typing import Callable, Iterable, Sequence
 
+from dashboard_core import daily_plan
+from etl.daily_checkpoint import Checkpoints, read_parent, run_dates, pin_dates
 from etl.daily_pricing_update import EARLY_DASHBOARD_STEPS
+from dashboard_core.runtime import db_ini, log_dir, state_root, version
 from app import label_update_policy
 from etl.run_observability import RunObserver, atomic_json_write, environment_number, observe
 
@@ -40,6 +43,7 @@ class RunnerOptions:
     etl_args: tuple[str, ...]
     parallel_pricing: bool = True
     notifications_enabled: bool = True
+    resume: str = ''
 
 
 @dataclass(frozen=True)
@@ -66,6 +70,7 @@ class StepResult:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     attempts: int = 1
+    child_exit_confirmed: bool = True
 
 
 @dataclass(frozen=True)
@@ -85,57 +90,10 @@ class RunResult:
     logs: DailyLogPaths
 
 
-# Nine active daily jobs. Retired label jobs stay outside the scheduled plan.
-DEFAULT_STEPS = (
-    EtlStep(
-        "source_preflight",
-        "远端数据完整性预检",
-        "etl.dashboard_source_preflight",
-        "etl_source_preflight_run",
-        "source_preflight",
-    ),
-    EtlStep(
-        "dashboard",
-        "看板总 ETL",
-        "etl.dashboard_daily_update",
-        "etl_daily_run",
-        "dashboard",
-    ),
-    EtlStep(
-        "replenishment",
-        "补货 ETL",
-        "etl.replenishment_update",
-        "etl_replenishment_run",
-        "replenishment",
-    ),
-    EtlStep(
-        "replenishment_tracking",
-        "补货追踪汇总 ETL",
-        "etl.replenishment_tracking_summary_update",
-        "etl_replenishment_tracking_summary_run",
-        "replenishment_tracking",
-    ),
-    EtlStep(
-        "product_history",
-        "产品表现历史同步",
-        "etl.product_performance_history_sync",
-        "etl_product_history_run",
-        "product_history",
-    ),
-    EtlStep(
-        "sales_role",
-        "销售角色 / 生命周期 ETL",
-        "etl.sales_role_snapshot_update",
-        "etl_sales_role_run",
-        "sales_role",
-    ),
-    EtlStep(
-        "pricing",
-        "定价及依赖分析 ETL",
-        "etl.daily_pricing_update",
-        "etl_pricing_run",
-        "pricing",
-    ),
+# Seven active daily jobs. Retired label jobs stay outside the scheduled plan.
+DEFAULT_STEPS = tuple(
+    EtlStep(key, job.task_label, job.module, job.prefix, key)
+    for key, job in daily_plan.JOBS.items()
 )
 
 
@@ -160,9 +118,18 @@ def parse_args(argv: Sequence[str] | None = None) -> RunnerOptions:
                         help="Perform real updates without sending milestone or final messages.")
     parser.add_argument("--legacy-regular", action="store_true",
                         help="Use the previous regular calculation in the replenishment step only.")
+    parser.add_argument("--resume", metavar="YYYYMMDD_HHMMSS", default="",
+                        help="Revalidate a failed batch; rerun unverified dependencies.")
     known, _unknown = parser.parse_known_args(raw_args)
+    child_args = []
+    it = iter(raw_args)
+    for arg in it:
+        if arg == "--resume":
+            next(it)
+        elif arg not in ("--serial", "--no-notify") and not arg.startswith("--resume="):
+            child_args.append(arg)
     return RunnerOptions(dry_run=known.dry_run,
-                         etl_args=tuple(arg for arg in raw_args if arg not in ('--serial', '--no-notify')),
+                         etl_args=tuple(child_args), resume=known.resume,
                          parallel_pricing=not known.serial,
                          notifications_enabled=not known.no_notify)
 
@@ -228,7 +195,7 @@ def _read_powershell_env_file(path: Path) -> dict[str, str]:
 
 
 def load_dashboard_environment(project_root: Path) -> None:
-    scripts_dir = project_root / "scripts"
+    scripts_dir = state_root(project_root) / "scripts"
     protected_names = set(os.environ)
     merged: dict[str, str] = {}
     for path in (
@@ -245,21 +212,21 @@ def load_dashboard_environment(project_root: Path) -> None:
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
     try:
-        from etl.replenishment_update import apply_database_ini_env
+        from dashboard_core.database import apply_database_ini_env
 
-        apply_database_ini_env(project_root / "config" / "database.ini")
+        apply_database_ini_env(db_ini(project_root))
     except ImportError:
         pass
 
 
 def build_log_paths(project_root: Path, run_stamp: str) -> DailyLogPaths:
-    log_dir = project_root / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
+    directory = log_dir(project_root)
+    directory.mkdir(parents=True, exist_ok=True)
     by_step: dict[str, StepLogPaths] = {}
     for step in DEFAULT_STEPS:
         by_step[step.key] = StepLogPaths(
-            stdout=log_dir / f"{step.log_prefix}_{run_stamp}.log",
-            stderr=log_dir / f"{step.log_prefix}_{run_stamp}.err.log",
+            stdout=directory / f"{step.log_prefix}_{run_stamp}.log",
+            stderr=directory / f"{step.log_prefix}_{run_stamp}.err.log",
         )
     return DailyLogPaths(by_step=by_step)
 
@@ -383,7 +350,7 @@ def build_notification_command(
         "--run-stamp",
         request.run_stamp,
         "--project-root",
-        str(project_root),
+        str(state_root(project_root)),
         "--preflight-stdout",
         str(preflight.stdout),
         "--preflight-stderr",
@@ -439,7 +406,7 @@ def send_dingtalk_notification(
         project_root=project_root,
         logs=logs,
     )
-    notification_path = project_root / 'logs' / (
+    notification_path = log_dir(project_root) / (
         f'dingtalk_notify_run_{request.run_stamp}_{request.stage}_{request.status}')
     notification_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -494,6 +461,21 @@ def _run_pricing_branches(indexed_steps, execute_step) -> list[StepResult]:
         return [future.result() for future in futures]
 
 
+def _reserve_stamp(directory: Path, start: datetime) -> str:
+    """Separate simultaneous previews and real jobs without truncating any earlier logs."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for offset in range(60):
+        candidate = (start + timedelta(seconds=offset)).strftime("%Y%m%d_%H%M%S")
+        if (directory / f"etl_run_summary_{candidate}.json").exists():
+            continue
+        try:
+            (directory / f"etl_orchestrator_run_{candidate}.log").touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        return candidate
+    raise RuntimeError("无法为本次运行分配独立日志，请检查同一时间是否存在重复调度")
+
+
 def run_daily_update(
     *,
     project_root: Path,
@@ -502,6 +484,7 @@ def run_daily_update(
     parallel_pricing: bool = False,
     notifications_enabled: bool = True,
     steps: Iterable[EtlStep] = DEFAULT_STEPS,
+    checkpoints: Checkpoints | None = None,
     python_executable: str = sys.executable,
     step_executor: StepExecutor | None = None,
     notifier: Callable[[NotificationRequest], None] | None = None,
@@ -516,24 +499,35 @@ def run_daily_update(
         etl_args = (*etl_args, '--dry-run')
     dry_run = dry_run or '--dry-run' in etl_args
     started_at = now()
-    run_stamp = started_at.strftime("%Y%m%d_%H%M%S")
+    dates = run_dates(etl_args, started_at.date())
+    run_stamp = _reserve_stamp(log_dir(project_root), started_at)
+    if checkpoints:
+        os.environ["DASHBOARD_RUN_STAMP"] = run_stamp
+    parent = checkpoints.parent if checkpoints else {}
+    if parent.get("run_stamp") == run_stamp:
+        raise ValueError("续跑批次与原批次重名，请稍后重试")
     logs = build_log_paths(project_root, run_stamp)
     selected_steps = tuple(steps)
     # Explicit administrative steps still receive logs and the freeze guard;
     # they are never restored to the default plan.
     for step in selected_steps:
         logs.by_step.setdefault(step.key, StepLogPaths(
-            stdout=project_root / 'logs' / f'{step.log_prefix}_{run_stamp}.log',
-            stderr=project_root / 'logs' / f'{step.log_prefix}_{run_stamp}.err.log',
+            stdout=log_dir(project_root) / f'{step.log_prefix}_{run_stamp}.log',
+            stderr=log_dir(project_root) / f'{step.log_prefix}_{run_stamp}.err.log',
         ))
     _touch_logs(logs)
     step_results: list[StepResult] = []
     total_started = monotonic()
-    console_path = project_root / 'logs' / f'etl_orchestrator_run_{run_stamp}.log'
-    summary_path = project_root / 'logs' / f'etl_run_summary_{run_stamp}.json'
+    console_path = log_dir(project_root) / f'etl_orchestrator_run_{run_stamp}.log'
+    summary_path = log_dir(project_root) / f'etl_run_summary_{run_stamp}.json'
     original_emit = emit
     output_lock = threading.Lock()
     notification_records = []
+    blocked = {}
+    missing = []
+    reused = set()
+    completed = set()
+    first_failure = None
     def emit(message: str) -> None:
         with output_lock:
             with console_path.open('a', encoding='utf-8') as console:
@@ -541,18 +535,21 @@ def run_daily_update(
             original_emit(message)
 
     from etl.daily_update_guard import pinned_data_directory
-    progress_directory = Path(os.getenv('DASHBOARD_PROGRESS_DIR',str(project_root / 'logs')))
+    progress_directory = Path(os.getenv('DASHBOARD_PROGRESS_DIR',str(log_dir(project_root))))
     observer = RunObserver(progress_directory / f'etl_run_progress_{run_stamp}.json',run_stamp,
         database_directory=pinned_data_directory(),warning_sink=emit)
 
     def save_summary(exit_code, elapsed, *, terminal):
         report = {
-            'run_stamp': run_stamp, 'started_at': started_at.isoformat(),
+            'run_stamp': run_stamp, 'started_at': started_at.isoformat(), 'release': version(),
             'finished_at': now().isoformat() if terminal else None, 'elapsed_seconds': elapsed,
             'status': ('success' if exit_code == 0 else 'failed') if terminal else 'running',
             'exit_code': exit_code, 'dry_run': dry_run,
             'parallel_pricing': use_parallel, 'notifications_enabled': notifications_enabled,
             'notifications': [dict(record) for record in notification_records],
+            'snapshot_date': dates['snapshot_date'].isoformat(), 'biz_date': dates['biz_date'].isoformat(),
+            'resumed_from': parent.get('run_stamp'), 'blocked': blocked, 'missing_sources': missing,
+            'checkpoint': checkpoints.state if checkpoints else None,
             'steps': [dict(key=r.step.key, module=r.step.module, status=r.status,
                            exit_code=r.exit_code, elapsed_seconds=r.elapsed_seconds, attempts=r.attempts,
                            started_at=r.started_at.isoformat() if r.started_at else None,
@@ -591,12 +588,13 @@ def run_daily_update(
             logs=logs,
         )
 
-    def notify(request: NotificationRequest) -> None:
+    def notify(request: NotificationRequest, *, continuing=False) -> None:
         def notification_log(message):
             with suppress(Exception):emit(message)
         terminal = request.stage == 'all' or (request.status == 'failed' and any(
             result.step.stage == request.stage and not result.step.continue_on_failure
             and result.exit_code != 0 for result in step_results))
+        terminal = terminal and not continuing
         code = request.exit_code if terminal else None
         record = {'stage':request.stage,'status':request.status,
                   'state':'skipped' if dry_run or not notifications_enabled else 'sending'}
@@ -635,6 +633,7 @@ def run_daily_update(
     emit(f"步骤数量：{len(selected_steps)}")
     use_parallel = parallel_pricing and selected_steps == DEFAULT_STEPS
     emit(f"定价分支：{'并行，最多 2 个任务' if use_parallel else '串行'}")
+    save_summary(None, 0, terminal=False)
     emit("=" * 72)
 
     def execute_step(index: int, step: EtlStep) -> StepResult:
@@ -660,6 +659,14 @@ def run_daily_update(
                 started_at=step_started_at, finished_at=now(),
             )
 
+        if step.key in reused:
+            previous = build_log_paths(project_root, parent['run_stamp']).get(step.key)
+            if previous.stdout.exists():
+                step_logs.stdout.write_bytes(previous.stdout.read_bytes())
+            emit(f"[复用] {step.label}，已核验批次 {parent['run_stamp']}")
+            observe(observer, 'finish_step', step.key, 'reused', 0)
+            return StepResult(step, 'reused', 0, 0, step_logs, step_started_at, now(), 0)
+
         child_exit_confirmed=True
         attempts = 0
         waiting_notice_sent = False
@@ -672,6 +679,8 @@ def run_daily_update(
             from etl.daily_update_guard import assert_guard_healthy
             assert_guard_healthy()
             command = build_step_command(step, etl_args, python_executable)
+            if checkpoints and step.key == "replenishment_tracking" and len(command) == 3:
+                command.extend(("--cutoff-date", dates["snapshot_date"].isoformat()))
             def child_emit(message):
                 observe(observer,'record_output',step.key,message)
                 emit(message)
@@ -679,6 +688,9 @@ def run_daily_update(
             for attempts in range(1, max_attempts + 1):
                 assert_guard_healthy()
                 if step.key == 'source_preflight':
+                    observe(observer, 'record_output', step.key, json.dumps({
+                        "stage": "preflight_attempt", "done": attempts - 1, "total": max_attempts,
+                    }))
                     emit(f"[预检] 第 {attempts}/{max_attempts} 次检查")
                 exit_code = step_executor(
                     command, step_logs.stdout, step_logs.stderr, child_emit,
@@ -702,6 +714,9 @@ def run_daily_update(
                         ),
                     ))
                 emit(f"[等待重试] 预检未通过（退出码 {exit_code}），15 分钟后进行第 {attempts + 1}/{max_attempts} 次检查。")
+                observe(observer, 'record_output', step.key, json.dumps({
+                        "stage": "preflight_wait", "done": attempts, "total": max_attempts,
+                    }))
                 sleep(15 * 60)
         except Exception as exc:
             child_exit_confirmed=False
@@ -733,49 +748,94 @@ def run_daily_update(
             step=step, status=status, exit_code=exit_code,
             elapsed_seconds=elapsed, logs=step_logs,
             started_at=step_started_at, finished_at=now(), attempts=attempts,
+            child_exit_confirmed=child_exit_confirmed,
         )
 
-    indexed_steps = list(enumerate(selected_steps, start=1))
-    groups = [[item] for item in indexed_steps]
-    if use_parallel:
-        # Both branches require completed product history corrections.
-        branch_start = next(i for i, (_, step) in enumerate(indexed_steps) if step.key == 'sales_role')
-        branch_end = next(i for i, (_, step) in enumerate(indexed_steps) if step.key == 'pricing') + 1
-        groups = groups[:branch_start] + [indexed_steps[branch_start:branch_end]] + groups[branch_end:]
-    for group in groups:
+    scheduled = selected_steps == DEFAULT_STEPS
+    waves = (daily_plan.groups(selected_steps, use_parallel) if scheduled else
+             [[item] for item in enumerate(selected_steps, start=1)])
+    for wave in waves:
+        group = []
+        for index, step in wave:
+            reasons = daily_plan.blockers(step.key, completed, missing) if scheduled else []
+            if reasons:
+                blocked[step.key] = reasons
+                emit(f"[依赖未就绪] {step.label}：{', '.join(reasons)}")
+            else:
+                group.append((index, step))
+        if not group:
+            continue
+        if group[0][1].key == 'dashboard' and checkpoints and parent:
+            from etl.daily_update_guard import assert_guard_healthy
+            assert_guard_healthy()
+            emit(f"[续跑] 校验批次 {parent['run_stamp']} 的输入和发布记录")
+            observe(observer, 'begin_step', 'recovery_check', console_path, console_path)
+            try:
+                reused = checkpoints.validate(emit)
+            except Exception as exc:
+                emit(f"[续跑] 依赖核验未通过（{type(exc).__name__}），不复用旧输入。")
+            observe(observer, 'finish_step', 'recovery_check', 'success' if reused else 'skipped', 0)
+            assert_guard_healthy()
+            if not reused:
+                emit("[续跑] 重新获取公共输入。")
         results = (_run_pricing_branches(group, execute_step) if len(group) > 1
                    else [execute_step(*group[0])])
-        failure = None
+        stop = False
         for result in results:
             step_results.append(result)
             step, exit_code, step_logs = result.step, result.exit_code, result.logs
-            if exit_code == 0 and step.key == "replenishment":
-                notify(NotificationRequest(
-                    status="success", stage="replenishment", exit_code=0,
-                    run_stamp=run_stamp,
-                ))
+            if not exit_code:
+                completed.add(step.key)
+                if checkpoints and step.key not in reused and step.key in ('dashboard', 'replenishment'):
+                    try:
+                        checkpoints.capture(step.key, step_logs.stdout, run_stamp)
+                    except Exception as exc:
+                        emit(f"[警告] {step.label}未保存续跑校验信息（{type(exc).__name__}），下次需重算。")
+                save_summary(None, monotonic()-total_started, terminal=False)
+                if step.key == 'replenishment':
+                    sent = any(n.get("stage") == "replenishment" and n.get("status") == "success"
+                               and (n.get("state") in ("sent", "sending", "inherited")
+                                    or n.get("delivery") == "unknown") for n in parent.get("notifications", []))
+                    if step.key in reused and sent:
+                        notification_records.append(dict(stage=step.key, status="success", state="inherited"))
+                        observe(observer, 'notifications', notification_records)
+                        save_summary(None, monotonic()-total_started, terminal=False)
+                    else:
+                        notify(NotificationRequest("success", step.key, 0, run_stamp))
+                continue
 
-            if exit_code != 0:
-                error_message = (
-                    f"{step.label} failed with exit code {exit_code}. "
-                    f"See {step_logs.stdout} and {step_logs.stderr}."
-                )
-                notify(NotificationRequest(
-                    status="failed", stage=step.stage, exit_code=exit_code,
-                    run_stamp=run_stamp, error_message=error_message,
-                ))
-                if not step.continue_on_failure and failure is None:
-                    failure = result
-        if failure is not None:
-            total_elapsed = monotonic() - total_started
-            emit("")
-            emit("=" * 72)
-            emit(f"每日 ETL 汇总调度失败，总耗时 {_format_elapsed(total_elapsed)}")
-            emit(f"失败步骤：{failure.step.label}")
-            emit(f"退出码：{failure.exit_code}")
-            emit(f"错误日志：{failure.logs.stderr}")
-            emit("=" * 72)
-            return finish(failure.exit_code, total_elapsed)
+            if not step.continue_on_failure and first_failure is None:
+                first_failure = result
+            # Unknown transport/guard failures must never be treated as an isolated missing table.
+            continuing = step.continue_on_failure
+            if scheduled and step.key == 'source_preflight' and result.attempts == 3 and result.child_exit_confirmed:
+                evidence = daily_plan.failed_sources(step_logs.stdout, legacy="--legacy-regular" in etl_args)
+                if evidence:
+                    missing.extend(evidence)
+                    continuing = not daily_plan.blockers("dashboard", completed, missing)
+            if scheduled and step.key == "replenishment_tracking" and result.attempts:
+                continuing = result.child_exit_confirmed
+            if not continuing:
+                stop = True
+            error_message = (f"{step.label} failed with exit code {exit_code}. "
+                             f"See {step_logs.stdout} and {step_logs.stderr}.")
+            notify(NotificationRequest("failed", step.stage, exit_code, run_stamp, error_message),
+                   continuing=continuing)
+        if stop:
+            break
+
+    if first_failure is not None:
+        if scheduled:
+            for step in selected_steps:
+                if not any(r.step.key == step.key for r in step_results):
+                    blocked.setdefault(step.key, daily_plan.blockers(step.key, completed, missing)
+                                       or [first_failure.step.key])
+        total_elapsed = monotonic() - total_started
+        emit(f"每日 ETL 汇总调度失败，总耗时 {_format_elapsed(total_elapsed)}")
+        emit(f"失败步骤：{first_failure.step.label}")
+        emit(f"退出码：{first_failure.exit_code}")
+        emit(f"错误日志：{first_failure.logs.stderr}")
+        return finish(first_failure.exit_code, total_elapsed)
 
     notify(
         NotificationRequest(
@@ -796,6 +856,7 @@ def run_daily_update(
             "warning": "警告",
             "failed": "失败",
             "skipped": "已冻结，跳过",
+            "reused": "已复用",
         }[result.status]
         emit(
             f"- {result.step.label}：{status_label}，"
@@ -811,22 +872,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     from etl.shared_product_inputs import RUN_ENV
     from uuid import uuid4
     previous_run = os.environ.get(RUN_ENV)
+    previous_stamp = os.getenv("DASHBOARD_RUN_STAMP")
     load_dashboard_environment(project_root)
     from etl.daily_update_guard import daily_guard
     from contextlib import nullcontext
     try:
+        today = datetime.now().date()
+        args = pin_dates(options.etl_args, today)
+        dates = run_dates(args, today)
         if not options.dry_run:
             os.environ[RUN_ENV] = uuid4().hex
         with (nullcontext() if options.dry_run else daily_guard()):
+            parent = read_parent(log_dir(project_root), options.resume) if options.resume else None
+            if parent and (parent.get("snapshot_date", options.resume[:8]) not in (
+                    dates["snapshot_date"].isoformat(), dates["snapshot_date"].strftime("%Y%m%d"))
+                    or parent.get("biz_date", dates["biz_date"].isoformat()) != dates["biz_date"].isoformat()):
+                raise ValueError("续跑日期不匹配，请核对原批次的业务日及快照日")
+            checkpoints = None if options.dry_run else Checkpoints(project_root, args, today, parent)
             result = run_daily_update(
                 project_root=project_root,
-                etl_args=options.etl_args,
+                etl_args=args,
+                checkpoints=checkpoints,
                 dry_run=options.dry_run,
                 parallel_pricing=options.parallel_pricing,
                 notifications_enabled=options.notifications_enabled,
             )
             return result.exit_code
     finally:
+        if previous_stamp is None:
+            os.environ.pop("DASHBOARD_RUN_STAMP", None)
+        else:
+            os.environ["DASHBOARD_RUN_STAMP"] = previous_stamp
         if previous_run is None:
             os.environ.pop(RUN_ENV, None)
         else:

@@ -18,13 +18,18 @@ class QueryCache:
             now = self.clock()
             for expired in [k for k, (until, _) in self._values.items() if until <= now]:
                 del self._values[expired]
-            if key in self._values:
+            hit = self._values.get(key)
+            if hit is not None:
                 self._values.move_to_end(key)
-                return deepcopy(self._values[key][1])
-            future = self._pending.get(key)
-            owner = future is None
-            if owner:
-                future = self._pending[key] = Future()
+            else:
+                future = self._pending.get(key)
+                owner = future is None
+                if owner:
+                    future = self._pending[key] = Future()
+        # The cache never mutates stored values. Copy large pages outside the
+        # global lock so independent filters and in-flight requests can proceed.
+        if hit is not None:
+            return deepcopy(hit[1])
         if not owner:
             return deepcopy(future.result())
         try:

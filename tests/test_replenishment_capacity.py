@@ -105,7 +105,8 @@ def test_excel_export_reuses_alignment_styles_instead_of_allocating_per_cell():
     payload = {"columns":[{"name":"seller_sku_adj", "label":"MSKU"},
                            {"name":"capacity_note", "label":"库容说明"}],
                "rows":[{"seller_sku_adj":f"m-{i}", "capacity_note":"本次补货未超库容"} for i in range(100)]}
-    with patch.object(main, "Alignment", wraps=main.Alignment) as factory:
+    from app.services import replenishment_workbook
+    with patch.object(replenishment_workbook, "Alignment", wraps=replenishment_workbook.Alignment) as factory:
         data = main.build_replenishment_xlsx(payload)
     assert factory.call_count < 200  # The fixed legend has its own styles; data rows add none.
     book = load_workbook(BytesIO(data))

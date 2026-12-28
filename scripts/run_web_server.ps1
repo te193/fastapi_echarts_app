@@ -4,15 +4,18 @@ $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Get-DashboardProjectRoot
 $PythonExe = Get-DashboardPython
+. "$PSScriptRoot\dashboard_runtime.ps1"
+$ProjectRoot = Select-DashboardRuntime -Root $ProjectRoot -Interpreter $PythonExe
 $HostAddress = $env:DASHBOARD_HOST
 $Port = [int]$env:DASHBOARD_PORT
 
 Set-Location $ProjectRoot
-
-$listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-foreach ($listener in $listeners) {
-    Stop-Process -Id $listener.OwningProcess -Force
+if ($env:DASHBOARD_RELEASE_ID) {
+    & $PythonExe -B -c "from app.main import app"
+    if ($LASTEXITCODE -ne 0) { throw "Dashboard startup check failed. No process was stopped." }
 }
+
+Stop-DashboardListener -Port $Port -Interpreter $PythonExe
 
 Write-Host "Starting dashboard web server on http://$HostAddress`:$Port"
 & $PythonExe -m uvicorn app.main:app --host $HostAddress --port $Port
