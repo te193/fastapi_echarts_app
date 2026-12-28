@@ -34,10 +34,10 @@ def test_margin_price_assets_use_cache_busting_versions():
     replenishment_template = (ROOT / "app" / "templates" / "replenishment.html").read_text(encoding="utf-8")
 
     assert "styles.css') }}?v=20260818rolegrid1" in base_template
-    assert "replenishment.js') }}?v=20261223decision" in replenishment_template
-    assert "replenishment_decision.js') }}?v=20261223a" in replenishment_template
-    assert "replenishment_decision.css') }}?v=20261223a" in replenishment_template
-    assert "replenishment_tracking_summary.js') }}?v=20260727stagefilters1" in replenishment_template
+    assert "replenishment.js') }}?v=20261224export5" in replenishment_template
+    assert "replenishment_decision.js') }}?v=20261224levels" in replenishment_template
+    assert "replenishment_decision.css') }}?v=20261224levels" in replenishment_template
+    assert "replenishment_tracking_summary.js') }}?v=20261224role90" in replenishment_template
 
 
 def test_replenishment_has_sales_role_filter_with_existing_role_values():
@@ -58,9 +58,14 @@ def test_replenishment_sales_role_filter_reuses_category_state_and_period_linkag
     assert '["salesRoleSelect", "category"]' in script
     assert 'elements.salesRoleSelect.value = state.category || "all";' in script
     assert 'state.category = "all";' in script
-    assert 'if (pair[1] === "category_period_days") state.category = "all";' not in script
+    template = (ROOT / "app/templates/replenishment.html").read_text(encoding="utf-8")
+    tracking = (ROOT / "app/static/js/replenishment_tracking_summary.js").read_text(encoding="utf-8")
+    assert "categoryPeriodSelect" not in template + script + tracking
+    assert "category_period_days: 90" in script and "category_period_days: 90" in tracking
+    assert 'query.get("category_period_days")' not in script
+    assert "state.category_period_days = 30" not in script
     assert "category: state.category" in script
-    assert '"snapshot_date", "level", "category", "category_period_days"' in script
+    assert '"snapshot_date", "level", "category", "decision_path", "category_period_days"' in script
 
 
 def test_replenishment_tracking_summary_entry_is_visible():
@@ -215,7 +220,9 @@ def test_changing_level_filter_clears_moq_warning_filter():
     script = (ROOT / "app" / "static" / "js" / "replenishment.js").read_text(encoding="utf-8")
     change_handler = script[script.index('["levelSelect", "level"]'):script.index('elements.datePickerBtn.addEventListener')]
 
-    assert 'if (pair[1] === "level") state.moq_status = "all";' in change_handler
+    level_block = change_handler.split('if (pair[1] === "level") {', 1)[1].split("}", 1)[0]
+    assert 'state.moq_status = "all";' in level_block
+    assert 'state.decision_path = "all";' in level_block
 
 
 def test_replenishment_grid_compacts_long_followed_links():

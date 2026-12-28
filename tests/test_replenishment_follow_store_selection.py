@@ -20,7 +20,7 @@ def db():
     conn.create_function("greatest", -1, max)
     conn.execute("attach database ':memory:' as etl_datasync_test")
     conn.executescript("""
-        create table etl_datasync_test.dashboard_replenishment_disabled_store_sync (seller_name_new text);
+        create table etl_datasync_test.dashboard_replenishment_disabled_store_sync (seller_name_new text, country_category text, primary key(seller_name_new, country_category));
         create table etl_datasync_test.dashboard_replenishment_clearance_sync (msku text, store text);
         create table tmp_pur_plan_replenish_calc (
             country_category text, max_asin text, seller_name_new text, seller_sku_adj text,
@@ -52,7 +52,8 @@ def add_link(db, store, msku="sku", day="2026-10-07", site="US", asin="ASIN", fo
 
 
 def select_targets(db, disabled=()):
-    db.executemany("insert into etl_datasync_test.dashboard_replenishment_disabled_store_sync values (?)", [(s.strip().lower(),) for s in disabled])
+    db.executemany("insert into etl_datasync_test.dashboard_replenishment_disabled_store_sync values (?, ?)",
+                   [(s.strip().lower(), "US") for s in disabled])
     db.execute("create table tmp_asin_merge_group_daily_base as " + select_for("tmp_asin_merge_group_daily_base"))
     db.execute("""create table tmp_asin_merge_groups as select *,
         100 as group_replenish_need_qty, 10 as group_inventory_support_days, 2.0 as group_daily_avg_sales,
@@ -192,7 +193,7 @@ def test_follow_store_counts_are_separate_for_each_site(db):
     add_link(db, "C")
     add_link(db, "C", site="UK")
     add_link(db, "A", site="UK", follow=1)
-    assert {(r["country_category"], r["target_seller_name_new"]) for r in select_targets(db, disabled=("C",))} == {("US", "B"), ("UK", "A")}
+    assert {(r["country_category"], r["target_seller_name_new"]) for r in select_targets(db, disabled=("C",))} == {("US", "B"), ("UK", "C")}
 
 
 def test_multiple_follow_stores_all_disabled_keep_original_no_target_rule(db):
@@ -320,12 +321,32 @@ def test_fallback_keeps_own_box_size_and_cost_when_another_origin_supplies_group
     assert assigned_results(db) == {'A':(100,10,600), 'B':(0,0,0), 'C':(0,0,0)}
 
 
-def test_disabled_store_source_normalizes_names_and_any_disabled_brand_blocks_store(db):
+def test_active_eu_follower_can_receive_when_only_north_america_is_disabled(db):
+    for store in ("origin", "main", "stopped"):
+        add_link(db, store, site="欧洲站", follow=int(store == "origin"))
+    db.execute("update tmp_pur_plan_replenish_calc set sales_status='停售中' where seller_name_new='stopped'")
+    db.executemany("insert into etl_datasync_test.dashboard_replenishment_disabled_store_sync values (?,?)",
+                   [("origin", "欧洲站"), ("origin", "北美站"), ("main", "北美站")])
+    assert [r["target_seller_name_new"] for r in select_targets(db)] == ["main"]
+    assert assigned_quantities(db) == {"origin": 0, "main": 100, "stopped": 0}
+
+
+def test_disabled_store_source_normalizes_and_deduplicates_store_region_pairs(db):
     db.execute("attach database ':memory:' as opt_db")
-    db.execute('create table opt_db.store_brand_relation ("店铺名" text, "是否补货" text)')
-    db.executemany("insert into opt_db.store_brand_relation values (?, ?)", [(" C ", " 否 "), ("C", "是"), ("B", "是"), (" ", "否"), ("D", None)])
+    db.execute('create table opt_db.store_brand_relation ("店铺名" text, "是否补货" text, "国家类别" text default "US")')
+    db.executemany("insert into opt_db.store_brand_relation (店铺名,是否补货) values (?, ?)", [(" C ", " 否 "), ("C", "是"), ("B", "是"), (" ", "否"), ("D", None)])
     sql = update.STEPS["disabled_store_sync"].source_select_statement
-    assert [r["seller_name_new"] for r in db.execute(sql)] == ["c"]
+    db.executemany("insert into opt_db.store_brand_relation values (?,?,?)", [
+        ("c", "否", " US "), ("C", "否", "UK"), ("B", "否", None), ("B", "否", " "),
+    ])
+    assert {tuple(r) for r in db.execute(sql)} == {("c", "US"), ("c", "UK")}
+    db.execute("insert into etl_datasync_test.dashboard_replenishment_disabled_store_sync " + sql)
+    for region in ("US", "UK", "EU"):
+        add_link(db, "A", follow=1, site=region)
+        add_link(db, "C", site=region)
+    assert {r["country_category"]:r["target_seller_name_new"] for r in select_targets(db)} == {
+        "US": "A", "UK": "A", "EU": "C",
+    }
 
 
 @pytest.mark.parametrize("setting, expected_target", [
@@ -337,8 +358,8 @@ def test_disabled_store_source_normalizes_names_and_any_disabled_brand_blocks_st
 ])
 def test_only_explicit_no_excludes_store_and_empty_setting_can_inherit_qty(db, setting, expected_target):
     db.execute("attach database ':memory:' as opt_db")
-    db.execute('create table opt_db.store_brand_relation ("店铺名" text, "是否补货" text)')
-    db.executemany("insert into opt_db.store_brand_relation values (?, ?)", [("B", "是"), ("C", setting)])
+    db.execute('create table opt_db.store_brand_relation ("店铺名" text, "是否补货" text, "国家类别" text default "US")')
+    db.executemany("insert into opt_db.store_brand_relation (店铺名,是否补货) values (?, ?)", [("B", "是"), ("C", setting)])
     disabled = [row["seller_name_new"] for row in db.execute(update.SELECT_DISABLED_STORE_SYNC_SQL)]
     add_link(db, "A", follow=1)
     add_link(db, "B", day="2026-10-06")
@@ -348,6 +369,14 @@ def test_only_explicit_no_excludes_store_and_empty_setting_can_inherit_qty(db, s
     quantities = assigned_quantities(db)
     assert quantities[expected_target] == 100
     assert sum(quantities.values()) == 100
+
+
+@pytest.mark.parametrize("steps", ["replenishment_result", "replenishment_result,disabled_store_sync",
+                                  "disabled_store_sync,replenishment_result"])
+def test_partial_run_refreshes_region_rules_once_before_results(steps):
+    plan = update.parse_steps(steps)
+    assert plan.count("disabled_store_sync") == 1
+    assert plan.index("disabled_store_sync") < plan.index("replenishment_result")
 
 
 def test_disabled_store_sync_is_available_before_result_and_in_test_copy_plan():

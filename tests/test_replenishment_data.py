@@ -88,19 +88,19 @@ class ReplenishmentDataServiceTests(unittest.TestCase):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)
         conn = RecordingConnection(
             [
-                {"store_name": " Tboke "},
-                {"store_name": "LEALONG"},
-                {"store_name": ""},
-                {"store_name": None},
+                {"seller_name_new": " Tboke ", "country_category": " 北美站 "},
+                {"seller_name_new": "LEALONG", "country_category": "欧洲站"},
+                {"seller_name_new": "", "country_category": "欧洲站"},
+                {"seller_name_new": "ignore", "country_category": None},
             ]
         )
         service.connect_source = MagicMock(return_value=conn)
 
         stores = service.get_non_replenishment_stores()
 
-        self.assertEqual({"tboke", "lealong"}, stores)
+        self.assertEqual({("tboke", "北美站"), ("lealong", "欧洲站")}, stores)
         self.assertIn("from opt_db.store_brand_relation", conn.queries[0])
-        self.assertEqual(("\u5426",), conn.params[0])
+        self.assertIn("`国家类别`", conn.queries[0])
 
     def test_sales_spike_metadata_is_hidden_from_visible_export_columns(self):
         service = ReplenishmentDataService.__new__(ReplenishmentDataService)

@@ -216,8 +216,8 @@ def apply_campaign(conn, schemas, day, *, source_factory=None, prepared=None, cl
     encode = lambda obj: json.dumps(obj, ensure_ascii=False, default=str)
     changed = 0
     with conn.cursor() as q:
-        q.execute(f'select seller_name_new from `{schema}`.dashboard_replenishment_disabled_store_sync')
-        disabled = {r['seller_name_new'].strip().casefold() for r in q.fetchall()}
+        q.execute(f'select seller_name_new,country_category from `{schema}`.dashboard_replenishment_disabled_store_sync')
+        disabled = {(r['seller_name_new'].strip().casefold(), r['country_category'].strip()) for r in q.fetchall()}
         q.execute(f'select store,msku from `{schema}`.dashboard_replenishment_clearance_sync')
         clearance = {(r['store'].strip().casefold(),r['msku'].strip()) for r in q.fetchall()}
         for item in c['items']:
@@ -241,7 +241,7 @@ def apply_campaign(conn, schemas, day, *, source_factory=None, prepared=None, cl
                 m = metrics_for(item,row,group)
                 supplier_ids = {str(r['supplier_id']) for r in prepared['suppliers'] if r['sku']==item['sku']}
                 m['eligible'] = (m['eligible'] and supplier_ids == {str(c['supplier_id'])}
-                    and store not in disabled and (country,store,msku) not in held
+                    and (store, country) not in disabled and (country,store,msku) not in held
                     and (store,msku) not in clearance and ('全部',msku) not in clearance)
                 # Include unpublished group members' purchase inputs from the
                 # complete calculation table, not just the target link.

@@ -11,6 +11,35 @@ function render(row) {
   return area;
 }
 
+test('zero trial without a fixed order explains the upstream gate even in the urgent tier', () => {
+  const row = {regular_rule_version:null, level_sort:1, replenish_qty:0, daily_sales:1.5714,
+    preview_support_days:23.55, arrival_inventory_support_days:13.55, decision_stock_qty:37,
+    replenish_block_reason:'新品期无有效采购建议', trial_advice:{stage_name:'首批试销', prerequisite_met:0,
+      biz_date:'2026-12-23', first_sellable_date:'2026-12-17', purchase_status:'not_eligible',
+      reason:'7天合计11件，日均未超过2件 <unsafe>'}};
+  const view = render(row).innerHTML;
+  assert.match(view,/试销条件未达标/);
+  assert.match(view,/7天合计11件，日均未超过2件 &lt;unsafe&gt;/);
+  assert.match(view,/首批试销/);
+  assert.match(view,/13.55 天/);
+  assert.doesNotMatch(view,/销售角色与路径|触发补货|<unsafe>|120 天需求缺口/);
+  assert.match(render({...row,trial_advice:null}).innerHTML,/未取得对应业务日/);
+  row.trial_advice.reason='观察期未满3个完整销售日';
+  assert.equal(window.replenishmentDecision.decision(row).label,'试销观察期未满');
+  assert.match(render({...row,trial_advice:{...row.trial_advice,valid_qty:100}}).innerHTML,/不一致/);
+});
+
+test('the grid uses the actual limiting gate and not a visible sales tier or a missing role', () => {
+  const why = data => window.replenishmentDecision.decision({regular_rule_version:'v1',replenish_qty:0,...data}).label;
+  assert.equal(why({level_sort:12}), '禁补店铺');
+  assert.equal(why({level_sort:11, asin_merge_target:'store/sku'}), '非承接链接');
+  assert.equal(why({regular_detail:{periods:{90:{passed:false},180:{passed:false}}}}), '销售角色未达标');
+  assert.equal(why({regular_detail:{periods:{90:{observed_days:12}}}}), '数据缺失');
+  assert.equal(why({regular_route:'B',regular_reason:'仅有1个合格月'}), '合格月不足');
+  assert.equal(why({regular_route:'C',level_sort:8,original_level:'库存充足',daily_sales:2,arrival_inventory_support_days:90}), '到货库存充足');
+  assert.equal(why({regular_route:'C',moq_status:'below_minimum',calculated_replenish_qty:38,supplier_moq:100}), '未达起订量');
+});
+
 test('B uses the stored selection and the non-peak daily value, not the highest month', () => {
   const months = [
     {month:'2026-06', daily:5, rank_median:845, days:30, retained_days:28, retained_qty:140, trim_each:1},
@@ -90,6 +119,6 @@ test('a missing period is not a failed role and a previous route alone does not 
   assert.doesNotMatch(prior, /近 90 天未达标/);
   const missing = render({regular_detail:{periods:{90:{source:'日表复算', observed_days:54}}}}).innerHTML;
   assert.match(missing, /已报 54\/90 天/);
-  assert.match(missing, /缺判断依据/);
+  assert.match(missing, /数据缺失/);
   assert.doesNotMatch(missing, /未通过资格/);
 });

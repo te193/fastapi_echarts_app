@@ -3,6 +3,17 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const vm = require('node:vm');
 
+test('SKU page size defaults to 50 and preserves the all-results setting', () => {
+  const source = readFileSync('app/static/js/replenishment.js', 'utf8');
+  const normalize = vm.runInNewContext('(' + source.slice(source.indexOf('  function normalizePageSize('),
+    source.indexOf('  function formatNumber(')) + ')');
+  for (const size of [0,20,50,100,200,500]) {
+    assert.equal(normalize(String(size)),size);
+    assert.equal(normalize(size),size);
+  }
+  for (const raw of [null,undefined,'','invalid','-1']) assert.equal(normalize(raw),50);
+});
+
 test('advance demand is rendered in the action panel, not the passive pool', () => {
   const source = readFileSync('app/static/js/replenishment.js', 'utf8');
   const fn = source.slice(source.indexOf('  function knownCost('), source.indexOf('  function renderLevelHelp('));
@@ -48,4 +59,23 @@ test('a failed older request cannot replace the newly selected page', async () =
   pending[2].reject(new Error('current request failure'));
   await new Promise(setImmediate);
   assert.match(context.elements.tableWrap.innerHTML, /failed/);
+});
+
+
+test('role and route chips preserve zeroes and distinguish positive suggestions', () => {
+  const source = readFileSync('app/static/js/replenishment.js', 'utf8');
+  const context = {app:{escapeHtml:String}, formatNumber:String, formatPercent:n=>n*100+'%',
+    state:{category_period_days:90,category:'all',decision_path:'all'}};
+  vm.createContext(context);
+  for (const [start,end] of [['var CATEGORY_MIX_ORDER', 'var LEVEL_HELP'], ['var PATH_NAMES','function renderRegularSummary'],
+    ['function renderCategoryMix(', 'function renderFlowChips(']]) {
+    vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),context);
+  }
+  const roles=context.renderCategoryMix([{category:'潜力产品',sku_count:1}],1,'紧急补货');
+  assert.equal(roles.match(/data-category=/g).length,4);
+  assert.equal(roles.match(/ disabled/g).length,3);
+  assert.match(roles,/本链接角色 · 90天/);
+  assert.match(roles,/明星产品 0/);
+  assert.match(roles,/潜力产品 1<b>100%/);
+  assert.match(context.renderPathMix([{path:'302',count:19,positive:16}],'紧急补货'),/302 新品试销 19<b>有量 16/);
 });

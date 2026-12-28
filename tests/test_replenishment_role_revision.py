@@ -22,13 +22,13 @@ def _unicode_ci(left, right):
 
 @pytest.mark.parametrize("daily,margin,want", [
     (0, None, "问题产品"), (0, .3, "问题产品"),
-    (.5, .1999, "问题产品"), (.5, .20, "瘦狗产品"),
-    (1, .049, "瘦狗产品"), (1, .1999, "瘦狗产品"),
-    (1, .20, "潜力产品"),
-    (5, .1999, "瘦狗产品"), (5, .25, "潜力产品"),
-    (5, .35, "潜力产品"), (5, .3501, "明星产品"),
-    (5.001, .1999, "瘦狗产品"), (5.001, .20, "潜力产品"),
-    (5.001, .2499, "潜力产品"), (5.001, .25, "明星产品"),
+    (.5, .1499, "问题产品"), (.5, .15, "瘦狗产品"),
+    (1, .1499, "瘦狗产品"), (1, .15, "潜力产品"),
+    (1, .2499, "潜力产品"), (1, .25, "明星产品"),
+    (4, .22, "潜力产品"), (5, .20, "潜力产品"),
+    (5, .2499, "潜力产品"), (5, .25, "明星产品"),
+    (5.001, .1499, "瘦狗产品"), (5.001, .15, "潜力产品"),
+    (5.001, .1999, "潜力产品"), (5.001, .20, "明星产品"),
     (6, -.05, "瘦狗产品"),
     (2, None, None), (None, .3, None),
 ])
@@ -176,8 +176,8 @@ def test_export_legend_and_annotations_explain_overlapping_warnings_without_chan
                   low_margin_review_status="qualified", low_margin_review_note="总日均销量＞1件/天且总毛利率＜5%",
                   qualifying_country_metrics="德国 日销2.00 毛利率6.00%")
     payload = {"columns":columns,"rows":[source]}
-    workbook = load_workbook(BytesIO(main.build_replenishment_xlsx(payload, {"disabled"})))
-    assert workbook.sheetnames == ["补货计划", "颜色与标注说明"]
+    workbook = load_workbook(BytesIO(main.build_replenishment_xlsx(payload, {("disabled", "欧洲站")})))
+    assert workbook.sheetnames == [*main.REPLENISHMENT_SHEETS, "颜色与标注说明"]
     sheet = workbook.active
     assert sheet.max_row == 2
     assert [sheet.cell(2,i).value for i in range(1,5)] == [source[c["name"]] for c in columns]
@@ -207,7 +207,7 @@ def test_export_review_uses_text_without_new_fills_and_empty_exports_keep_legend
     assert sheet.cell(2,3).font.color.rgb.endswith("9C0006")
     assert sheet.cell(3,4).value is None
     empty = load_workbook(BytesIO(main.build_replenishment_xlsx({"columns":[],"rows":[]})))
-    assert empty.sheetnames == ["补货计划", "颜色与标注说明"]
+    assert empty.sheetnames == [*main.REPLENISHMENT_SHEETS, "颜色与标注说明"]
     assert empty.active.max_row == 1
 
 
@@ -267,14 +267,14 @@ def test_persisted_30d_role_uses_the_same_new_case():
     start = sql.index("    case\n        when (role_sales_30 / 30.0)")
     expr = sql[start:sql.index(" as abcd_category",start)].strip()
     with sqlite3.connect(":memory:") as db:
-        assert db.execute(f"select {expr} from (select 180 as role_sales_30, 0.20 as pprofit_ratio_30)").fetchone()[0] == "潜力产品"
+        assert db.execute(f"select {expr} from (select 180 as role_sales_30, 0.20 as pprofit_ratio_30)").fetchone()[0] == "明星产品"
 
 
 def test_summary_etl_classifies_own_metrics_instead_of_stored_old_role():
     with sqlite3.connect(":memory:") as db:
         expr = replenishment_tracking_summary_update.PRODUCT_CATEGORY_30D_SQL
-        value = db.execute(f"select {expr} from (select 2 as role_daily_sales_30d, 0.15 as role_margin_rate_30d, '潜力产品' as abcd_category) l").fetchone()[0]
-    assert value == "瘦狗产品"
+        value = db.execute(f"select {expr} from (select 2 as role_daily_sales_30d, 0.15 as role_margin_rate_30d, '瘦狗产品' as abcd_category) l").fetchone()[0]
+    assert value == "潜力产品"
 
 
 def test_etl_missing_own_sales_evidence_does_not_become_zero_sales():

@@ -118,7 +118,7 @@ def test_exclusions_skip_only_affected_item_and_keep_audit(db,gate):
     item=p['campaign']['items'][0]
     with conn.cursor() as q:
         if gate=='supplier':p['suppliers'][0]['supplier_id']=999
-        if gate=='disabled':q.execute(f'insert into `{s.target_schema}`.dashboard_replenishment_disabled_store_sync(seller_name_new) values(%s)',(item['store'].lower(),))
+        if gate=='disabled':q.execute(f'insert into `{s.target_schema}`.dashboard_replenishment_disabled_store_sync(seller_name_new,country_category) values(%s,%s)',(item['store'].lower(),item['country']))
         if gate=='clearance':q.execute(f'insert into `{s.target_schema}`.dashboard_replenishment_clearance_sync(store,msku) values(%s,%s)',('全部',item['msku']))
         if gate=='target':q.execute(f"update `{s.target_schema}`.dashboard_pur_plan_replenish_data set asin_merge_target='other/link' where max_sku=%s",(item['sku'],))
         if gate=='purchase':p['orders']=[dict(sku=item['sku'],msku=item['msku'],status='待到货')]

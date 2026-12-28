@@ -295,8 +295,8 @@ def copy_table(conn, production_schema: str, test_schema: str, item: CopyTable, 
     if item.table == "dashboard_replenishment_disabled_store_sync":
         with conn.cursor() as cursor:
             cursor.execute(
-                "select count(*) as table_count from information_schema.tables "
-                "where table_schema = %s and table_name = %s",
+                "select count(*) as table_count from information_schema.columns "
+                "where table_schema = %s and table_name = %s and column_name = 'country_category'",
                 (production_schema, item.table),
             )
             source_exists = int((cursor.fetchone() or {}).get("table_count") or 0) > 0

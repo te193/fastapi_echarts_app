@@ -23,14 +23,107 @@
       || (d.recent_months || []).some(m => m.passed == null);
   }
 
+  function isTrial(row) {
+    return !row.regular_rule_version && !!(row.trial_advice || row.trial_fixed_replenish_qty > 0 ||
+      /^新品/.test(row.replenish_block_reason || ""));
+  }
+
+  function stocked(row) {
+    // The display layer is based on available FBA units. Use the original ETL level
+    // at the boundary, as API days may have been rounded to 90.00.
+    if (row.original_level) return row.original_level === "库存充足";
+    return row.level_sort === 4 || row.level_sort === 8 || row.arrival_inventory_support_days > 90;
+  }
+
+  // One explanation for both the grid and the drawer. Keep these strings plain
+  // until rendered, including text from the upstream purchase advice.
+  function decision(row) {
+    const d = row.regular_detail;
+    const a = row.trial_advice;
+    const trial = isTrial(row);
+    const block = row.replenish_block_reason || "";
+    const route = row.regular_route;
+    const result = (label, reason, kind = "stop") => ({label, reason, kind});
+    if (row.replenish_qty > 0) {
+      if (trial) return result("302 · 试销", "", "trial");
+      return route ? result(route === "B" ? "B · 历史优秀" : "C · 近期稳定", "", route === "B" ? "b" : "c") : null;
+    }
+    if (row.moq_status === "below_minimum")
+      return result("未达起订量", `测算 ${num(row.calculated_replenish_qty)} 件，未达到 ${num(row.supplier_moq)} 件起订量。`, "moq");
+    if (row.level_sort === 12 || block === "禁补店铺") return result("禁补店铺", "该店铺已禁补，本链接不生成采购量。");
+    if (block.includes("清货") || block.includes("清仓")) return result("清货禁补", block);
+    if (row.level_sort === 11 || row.level_sort === 13 || block.includes("被跟卖") ||
+        block.includes("合并至主链接") || (row.asin_merge_target && (d?.merged || row.asin_merge_status === "是") &&
+          row.asin_merge_target.toLowerCase() !== `${row.store}/${row.msku}`.toLowerCase())) {
+      return result(row.level_sort === 13 ? "无承接店铺" : "非承接链接",
+        join([block || row.asin_merge_reason || row.level, row.asin_merge_target && "承接链接 " + row.asin_merge_target]));
+    }
+    if (trial && block === "新品期无有效采购建议") {
+      if (!a || a.valid_qty) return result("试销无有效建议", block);
+      if (a.purchase_status === "processing") return result("试销采购处理中", a.reason || block);
+      if (a.prerequisite_met === 0) return result(/未满|尚无完整/.test(a.reason || "") ? "试销观察期未满" : "试销条件未达标", a.reason || block);
+      return result("试销无有效建议", a.reason || block);
+    }
+    if (row.regular_rule_version && !route) {
+      const missing = row.level_sort === 10 || (row.level_sort !== 14 && lacksEvidence(d));
+      return result(missing ? "数据缺失" : "销售角色未达标",
+        row.regular_reason || (missing ? "缺少销售周期或月度记录，无法核实补货资格。" : "本轮未通过常规补货资格检查。"));
+    }
+    if (route && !known(row.daily_sales))
+      return result(row.level_sort === 15 || /合格月/.test(row.regular_reason || "") ? "合格月不足" : "数据缺失", row.regular_reason || "未取得补货日销。");
+    if (block && !["产品组补货目标链接", "跟卖不补货回退原链接", "同ASIN库存充足不补货", "新品到货后库存超过90天"].includes(block))
+      return result("查看限制原因", block);
+    if (row.daily_sales === 0) return result("日销为 0", "快照补货日销为 0，本轮没有新增需求。");
+    if (stocked(row)) return result("到货库存充足", "预计到货时库存仍可支撑超过 90 天，本轮不新增采购。", "stock");
+    return result("查看未补原因", row.regular_reason || block || "快照未记录具体拦截原因，无法确认本轮未补的原因。");
+  }
+
+  function brief(row, info) {
+    if (!info.reason) return "";
+    const periods = row.regular_detail?.periods || {};
+    if (info.label === "数据缺失") {
+      const span = Object.keys(periods).find(n => periods[n].passed == null && known(periods[n].observed_days));
+      if (span) return `近 ${span} 天仅有 ${num(periods[span].observed_days)} 天记录`;
+    }
+    if (info.label === "销售角色未达标") {
+      const span = [180, 365].find(n => periods[n]?.passed === false);
+      if (span) return `近 ${span} 天角色未达标`;
+    }
+    if (info.kind === "stock" && known(row.arrival_inventory_support_days))
+      return row.arrival_inventory_support_days === 90 ? "到货可售超过 90 天" : `到货可售 ${num(row.arrival_inventory_support_days)} 天`;
+    if (info.kind === "moq" && row.moq_shortfall_qty > 0)
+      return `差 ${num(row.moq_shortfall_qty)} 件达起订量`;
+    if (row.level_sort === 11 && row.asin_merge_target) return "转至 " + row.asin_merge_target;
+    return info.reason;
+  }
+
+  function trialStage(row) {
+    const a = row.trial_advice;
+    const title = "新品采购资格";
+    if (!a) return stage(1, title, "302 试销", hint("未取得对应业务日的上游采购明细，仅展示已保存的补货快照。"));
+    const statuses = {not_eligible:"未达条件", not_ordered:"尚未下单", processing:"采购处理中"};
+    const conflict = (a.valid_qty && row.replenish_block_reason === "新品期无有效采购建议") ||
+      (row.trial_fixed_replenish_qty > 0 && a.valid_qty !== row.trial_fixed_replenish_qty);
+    const checks = line("试销阶段", esc(a.stage_name || "未记录")) +
+      line("首次可售日", esc(a.first_sellable_date || "未记录")) +
+      line("采购状态", esc(statuses[a.purchase_status] || a.purchase_status || "未记录")) +
+      line("上游建议", known(a.recommended_purchase_qty) ? num(a.recommended_purchase_qty) + " 件" : "无建议");
+    return stage(1, title, "上游业务日 " + esc(a.biz_date),
+      `<div class="rd-facts rd-stock">${checks}</div>` +
+      (conflict ? hint("同日上游建议与补货快照不一致，请人工复核。这里保留快照的执行量。", true) : "") +
+      `<div class="rd-result">${esc(a.reason || "上游未提供原因")}</div>` +
+      '<div class="rd-foot">试销由上游判断采购资格，不走 B / C 销售角色筛选。首批和第二阶段分别需有效的 100 件、200 件建议，且尚未下单。</div>');
+  }
+
   function verdict(row, d, trial) {
     const route = row.regular_route;
     const positive = row.replenish_qty > 0;
     const suspended = positive && row.sales_status === "停售中";
     const missing = !route && lacksEvidence(d);
-    const phase = trial ? "302 试销" : route === "B" ? "历史优秀" : route === "C" ? "近期稳定" : missing ? "缺判断依据" : "未通过资格";
+    const phase = trial ? "302 试销" : route === "B" ? "历史优秀" : route === "C" ? "近期稳定" :
+      row.level_sort === 14 ? "销售角色未达标" : missing ? "数据缺失" : "未通过资格";
     const action = suspended ? "停售理论量" : positive ? "建议补货" : "本轮不补";
-    const basis = !known(row.daily_sales) ? "未取得日销"
+    const basis = !known(row.daily_sales) ? "补货日销"
       : trial ? "试销有货日销" : d.down ? "采用平滑日销" : known(d.history_daily) ? "采用历史均值" : "补货日销";
     const summary = `<div class="rd-summary">
       <div class="rd-route"><div class="rd-mark">${trial ? "试" : route === "C" || route === "B" ? route : "–"}</div>
@@ -48,13 +141,9 @@
     if (suspended) reasons.push("承接链接停售，数量与货值仅供复核，未计入在售建议。");
     if (positive && row.moq_status === "unconfigured") reasons.push("供应商未配置起订量，按箱规取整后放行。");
     if (positive && row.cost == null) reasons.push("采购价、头程费或快照金额缺失，货值未计入汇总。");
-    if (!positive && (route || trial || row.level_sort >= 11)) {
-      if (row.moq_status === "below_minimum") reasons.push(`测算 ${num(row.calculated_replenish_qty)} 件，未达到 ${num(row.supplier_moq)} 件起订量。`);
-      else if (!known(row.daily_sales)) reasons.push(esc(row.regular_reason || row.replenish_block_reason || "缺少补货日销依据"));
-      else if (row.level_sort >= 11 || (d.merged && row.asin_merge_target && row.asin_merge_target !== `${row.store}/${row.msku}`)) reasons.push(esc(row.replenish_block_reason || row.regular_reason || row.level));
-      else if (row.level_sort === 4 || row.arrival_inventory_support_days > 90) reasons.push(`到货可售天数超过 90 天，本轮不补。`);
-      else if (row.daily_sales === 0) reasons.push("补货日销为 0，本轮不补。");
-      else reasons.push(esc(row.replenish_block_reason || row.level || "本轮未触发补货"));
+    if (!positive) {
+      const why = decision(row);
+      reasons.push(`<b>本轮未补 · ${esc(why.label)}</b>　${esc(why.reason)}`);
     }
     return summary + `<div class="rd-meta">${meta}</div>` + hint(reasons.join(" "), true);
   }
@@ -191,16 +280,17 @@
     const calc = row.calculated_replenish_qty;
     const qty = row.replenish_qty;
     // The API rounds days for display. Preserve the ETL classification at the 90-day boundary.
-    const stocked = row.level_sort === 4 || (days > 90 && ![1,2,3,7].includes(row.level_sort));
+    const sufficient = stocked(row);
     const group = d.merged || row.asin_merge_status === "是";
-    const blocked = row.level_sort>=11 || (group && (!row.asin_merge_target || row.asin_merge_target !== `${row.store}/${row.msku}`));
-    const ok = known(days) && !stocked && !blocked && row.daily_sales>0;
+    const blocked = [11,12,13].includes(row.level_sort) || (group && (!row.asin_merge_target || row.asin_merge_target.toLowerCase() !== `${row.store}/${row.msku}`.toLowerCase()));
+    const ok = known(days) && !sufficient && !blocked && row.daily_sales>0;
     const action = blocked ? esc(row.replenish_block_reason || row.asin_merge_reason || row.level || "无承接资格") : !known(days) ? "无有效支撑天数" :
-      stocked ? "到货可售超过 90 天，本轮不补" : "到货可售 ≤ 90 天，触发补货";
+      sufficient ? "到货可售超过 90 天，本轮不补" : "到货可售 ≤ 90 天，达到库存触发线";
     const cells = line(group ? "合并综合库存" : "综合库存",`${num(stock)} 件`,row.decision_stock_source === "arrival_balance" ? "由交期数据还原" : `可支撑 ${num(row.support_days)} 天`)+
       line("采购交期",`${num(lead)} 天`,`预计消耗 ${num(row.lead_time_demand_qty)} 件`)+
       line("到货可售",`${num(days)} 天`,`剩余 ${num(row.arrival_inventory_qty)} 件`)+
-      (trial ? line("试销定量",`${num(row.trial_fixed_replenish_qty)} 件`,`补后可售 ${num(row.trial_post_support_days)} 天`) :
+      (trial ? (row.trial_fixed_replenish_qty > 0 ? line("试销定量",`${num(row.trial_fixed_replenish_qty)} 件`,`补后可售 ${num(row.trial_post_support_days)} 天`) :
+        line("可执行补货量", "0 件", "未形成试销定量")) :
         line("120 天需求缺口",`${num(need)} 件`,"120 × 日销 − 到货剩余"));
     const fields = [["FBA 可用",row.available_total],["FBA 在途",row.stock_up_num],["本地库存",row.local_quantity],
       ["海外仓可用",row.oversea_valid_quantity],["海外仓在途",row.oversea_shipping_quantity]];
@@ -216,16 +306,25 @@
       formula = `<div class="rd-breakdown"><div><span>${trial?"试销定量":"整箱测算"}</span><span>${packText}</span><b>${num(calc)} 件</b></div>
         <div><span>起订量判断</span><span>${moqText}</span><b>${num(qty)} 件</b></div>${math}</div>`;
     }
-    return stage(trial ? 1 : 4, trial ? "试销补货测算" : "库存与补货量",action,`<div class="rd-facts rd-stock">${cells}</div>${parts}${formula}<div class="rd-foot">日销、天数及货值按原始精度计算，页面显示值已四舍五入。</div>`);
+    const context = known(row.preview_support_days) ? `<div class="rd-caption">当前可售 ${num(row.preview_support_days)} 天，按 FBA 可用库存分层。采购判断看综合库存扣除交期需求后的支撑天数。</div>` : "";
+    return stage(trial ? 2 : 4, trial ? "试销补货测算" : "库存与补货量",action,`${context}<div class="rd-facts rd-stock">${cells}</div>${parts}${formula}<div class="rd-foot">日销、天数及货值按原始精度计算，页面显示值已四舍五入。</div>`);
   }
   function render(area,row) {
     const d=row.regular_detail || {};
-    const trial = !row.regular_rule_version && row.trial_fixed_replenish_qty>0;
+    const trial = isTrial(row);
     const route=row.regular_route;
     area.className="rd-view " + (trial ? "rd-trial" : route==="C" ? "rd-c" : route==="B" ? "rd-b" : "rd-stop");
     let content = verdict(row,d,trial);
     if (trial) {
-      content += hint("302 试销按独立采购建议定量，日销取首次可售日起最近最多 30 天的有货销售记录，分母至少取观察天数的一半（向上取整）。") + quantityStage(row,d,true);
+      content += trialStage(row) + quantityStage(row,d,true) +
+        hint("试销补货日销取首次可售日起最近最多 30 天的有货销售记录，分母至少取观察天数的一半（向上取整）。上游采购资格另按试销阶段判断。");
+    } else if (!row.regular_rule_version) {
+      const why = decision(row);
+      content = hint(`<b>本轮未补 · ${esc(why.label)}</b>　${esc(why.reason)}`, true) +
+        stage(1, "历史快照", esc(row.cur_date), '<div class="rd-facts rd-stock">' +
+          line("当期分层", esc(row.original_level || row.level)) + line("补货日销", rate(row.daily_sales)) +
+          line("到货可售天数", num(row.arrival_inventory_support_days)) + line("可执行量", "0 件") +
+          '</div>' + hint("未保存常规补货路径，无法追溯当时的销售角色筛选。"));
     } else {
       content += roleStage(row,d);
       if (route && (d.months?.length || d.selected_months?.length || known(d.qualified_months))) content += monthStage(row,d);
@@ -245,5 +344,5 @@
       if(opening) proof.innerHTML=monthProof(m,(d.selected_months||[]).some(v=>v.month===m.month),route);
     };
   }
-  window.replenishmentDecision = {render, lacksEvidence};
+  window.replenishmentDecision = {render, lacksEvidence, decision, brief};
 }());

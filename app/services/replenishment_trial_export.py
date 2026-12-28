@@ -1,4 +1,4 @@
-"""Explain the snapshot's 302 purchase advice without rewriting exported quantities."""
+"""Read dated 302 evidence for the dashboard and export without changing orders."""
 
 from datetime import timedelta
 
@@ -11,16 +11,46 @@ def _key(*values):
     return tuple(str(value or "").strip().casefold() for value in values)
 
 
+def _advice_index(source_factory, biz_date):
+    with source_factory(connect_timeout=3, read_timeout=5) as source:
+        return {
+            _key(r["country_category"], r["store"], r["msku"]): r
+            for r in load_trial_advice(source, biz_date)
+        }
+
+
+def attach_trial_decisions(items, selected_date, source_factory, cached):
+    candidates = [row for row in items if not row.get("regular_rule_version")]
+    if not candidates:
+        return
+    biz_date = selected_date - timedelta(days=1)
+    try:
+        advice = cached(("trial_advice", biz_date), lambda: _advice_index(source_factory, biz_date))
+    except (pymysql.MySQLError, OSError, ValueError):
+        # Missing or ambiguous upstream data must never change a saved decision.
+        return
+    for row in candidates:
+        record = advice.get(_key(row["country"], row["store"], row["msku"]))
+        if record:
+            first = record.get("first_sellable_date")
+            row["trial_advice"] = {
+                "biz_date": biz_date.isoformat(),
+                "first_sellable_date": str(first) if first else None,
+                "stage_name": record.get("stage_name"),
+                "prerequisite_met": record.get("prerequisite_met"),
+                "purchase_status": record.get("purchase_status"),
+                "recommended_purchase_qty": record.get("recommended_purchase_qty"),
+                "valid_qty": fixed_trial_quantity(record),
+                "reason": record.get("reason"),
+            }
+
+
 def attach_trial_export_actions(rows, selected_date, source_factory):
     if not rows:
         return
     biz_date = selected_date - timedelta(days=1)
     try:
-        with source_factory(connect_timeout=5, read_timeout=10) as source:
-            advice = {
-                _key(r["country_category"], r["store"], r["msku"]): r
-                for r in load_trial_advice(source, biz_date)
-            }
+        advice = _advice_index(source_factory, biz_date)
     except (pymysql.MySQLError, OSError, ValueError):
         advice = {}
 

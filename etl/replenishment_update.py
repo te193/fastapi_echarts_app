@@ -237,8 +237,9 @@ create table if not exists etl_datasync_test.dashboard_replenishment_self_asin_s
 CREATE_DISABLED_STORE_SYNC_SQL = """
 create table if not exists etl_datasync_test.dashboard_replenishment_disabled_store_sync (
     seller_name_new varchar(128) not null,
+    country_category varchar(64) not null,
     synced_at datetime not null default current_timestamp,
-    primary key (seller_name_new)
+    primary key (seller_name_new, country_category)
 ) engine=InnoDB default charset=utf8mb4;
 """
 
@@ -763,8 +764,7 @@ from (
             null as principal,
             null as sales_team_1
         from dwd_datasync.lx_sales_mws_listing raw
-        where raw.seller_sku is not null
-          and raw.seller_sku <> ''
+        where trim(raw.seller_sku) not in ('', '-')
           and raw.asin is not null
           and raw.asin <> ''
     ) as sml
@@ -825,15 +825,16 @@ where store.`店铺名` is not null
   and list.asin <> ''
 """
 
-DISABLED_STORE_COLUMNS = ("seller_name_new",)
+DISABLED_STORE_COLUMNS = ("seller_name_new", "country_category")
 
 DELETE_DISABLED_STORE_SYNC_SQL = "delete from etl_datasync_test.dashboard_replenishment_disabled_store_sync;"
 
 SELECT_DISABLED_STORE_SYNC_SQL = """
-select distinct lower(trim(`店铺名`)) as seller_name_new
+select distinct lower(trim(`店铺名`)) as seller_name_new, trim(`国家类别`) as country_category
 from opt_db.store_brand_relation
 where trim(coalesce(`是否补货`, '')) = '否'
   and trim(coalesce(`店铺名`, '')) <> ''
+  and trim(coalesce(`国家类别`, '')) <> ''
 """
 
 CLEARANCE_COLUMNS = ("msku", "store")
@@ -1126,8 +1127,7 @@ with candidate_keys as (
         seller_sku_adj
     from etl_datasync_test.dashboard_product_performance_daily
     where dt_date between %(candidate_start_date)s and %(biz_date)s
-      and seller_sku_adj is not null
-      and seller_sku_adj <> ''
+      and trim(seller_sku_adj) not in ('', '-')
     group by country_category, seller_name_new, seller_sku_adj
 ),
 product_daily as (
@@ -1222,8 +1222,7 @@ select
     group_concat(distinct seller_name separator ',') as seller_name_concat
 from etl_datasync_test.dashboard_product_performance_daily
 where dt_date between %(candidate_start_date)s and %(biz_date)s
-  and seller_sku_adj is not null
-  and seller_sku_adj <> ''
+  and trim(seller_sku_adj) not in ('', '-')
 group by country_category, seller_name_new, seller_sku_adj;
 
 drop temporary table if exists tmp_pur_plan_candidate_asins;
@@ -1282,8 +1281,7 @@ left join etl_datasync_test.dashboard_replenishment_self_asin_sync listing_self
       and listing.max_asin = listing_self.asin
 where existing.seller_sku_adj is null
   and listing_self.asin is null
-  and listing.seller_sku is not null
-  and listing.seller_sku <> ''
+  and trim(listing.seller_sku) not in ('', '-')
   and listing.seller_sku not like 'amzn.%%'
 group by listing.country_category, listing.seller_name_new, listing.seller_sku;
 
@@ -2527,6 +2525,7 @@ from (
           select 1
           from etl_datasync_test.dashboard_replenishment_disabled_store_sync disabled
           where disabled.seller_name_new = lower(trim(calc.seller_name_new))
+            and disabled.country_category = trim(calc.country_category)
       )
 ) ranked
 where ranked.rn = 1;
@@ -3505,11 +3504,11 @@ def parse_steps(raw_steps: str) -> list[str]:
     if unknown:
         raise SystemExit(f"Unknown step(s): {', '.join(unknown)}")
     if "replenishment_result" in step_names:
-        # A partial rerun must not generate against a stale or absent clearance list.
-        step_names = [name for name in step_names if name != "clearance_list_sync"]
-        step_names.insert(step_names.index("replenishment_result"), "clearance_list_sync")
-        step_names = [name for name in step_names if name != "oversea_inventory_sync"]
-        step_names.insert(step_names.index("replenishment_result"), "oversea_inventory_sync")
+        # Partial runs need the same current exclusion rules as a full refresh.
+        dependencies = ("clearance_list_sync", "disabled_store_sync", "oversea_inventory_sync")
+        step_names = [name for name in step_names if name not in dependencies]
+        index = step_names.index("replenishment_result")
+        step_names[index:index] = dependencies
     return step_names
 
 
@@ -3525,6 +3524,19 @@ def ensure_tables(conn, schemas: SchemaConfig) -> None:
 
 
 def ensure_replenishment_columns(cursor, schemas: SchemaConfig) -> None:
+    # A store may now have several disabled regions. Old keys must be reloaded
+    # from the source before calculating, never expanded to cover every region.
+    cursor.execute("""
+        select count(*) as n from information_schema.columns
+        where table_schema = %s and table_name = 'dashboard_replenishment_disabled_store_sync'
+          and column_name = 'country_category'
+    """, (schemas.target_schema,))
+    if not cursor.fetchone()["n"]:
+        cursor.execute(f"""
+            alter table `{schemas.target_schema}`.dashboard_replenishment_disabled_store_sync
+            add column country_category varchar(64) not null after seller_name_new,
+            drop primary key, add primary key (seller_name_new, country_category)
+        """)
     column_specs = {
         "dashboard_replenishment_country_metrics": [
             ("listing_price", "decimal(18,4) null", "local_sku_list"),
@@ -3644,6 +3656,7 @@ def validate_replenishment_result(
             render_replenishment_sql(
                 f"""
                 select count(*) as row_count,
+                    sum(coalesce(trim(r.seller_sku_adj), '') in ('', '-')) as invalid_msku_count,
                     coalesce(sum(r.moq_status is null or r.executable_replenish_qty is null
                         or (r.moq_status = 'below_minimum' and r.executable_replenish_qty <> 0)), 0)
                         as incomplete_moq_count,
@@ -3662,6 +3675,8 @@ def validate_replenishment_result(
         )
         row = cursor.fetchone() or {}
     row_count = int(row.get("row_count") or 0)
+    if int(row.get("invalid_msku_count") or 0):
+        raise RuntimeError("补货结果仍含空白或占位 MSKU，取消本批写入。")
     if int(row.get("incomplete_moq_count") or 0):
         raise RuntimeError("补货结果的起订量处理不完整，取消本批写入。")
     if int(row.get("clearance_count") or 0):
@@ -3709,6 +3724,7 @@ left join tmp_asin_merge_groups g on r.asin_merge_flag=1
     and g.country_category=r.country_category and g.max_asin=r.max_asin
 left join etl_datasync_test.dashboard_replenishment_disabled_store_sync disabled
     on disabled.seller_name_new=lower(trim(r.seller_name_new))
+   and disabled.country_category=trim(r.country_category)
 where r.cur_date=%(snapshot_date)s
 """
 
@@ -3760,8 +3776,9 @@ set r.regular_route=s.regular_route, r.regular_reason=s.regular_reason,
     r.lead_time_lost_sales_qty=s.lost_qty, r.support_replenish_level_sort=s.level_sort,
     r.support_replenish_level=case s.level_sort when 1 then '紧急补货' when 2 then '建议补货'
         when 3 then '计划补货' when 4 then '库存充足' when 5 then '日销为0'
-        when 10 then '未取得日销' when 11 then '非承接链接'
-        when 12 then '禁补店铺' when 13 then '无可承接补货店铺' end,
+        when 10 then '数据缺失' when 11 then '非承接链接'
+        when 12 then '禁补店铺' when 13 then '无可承接补货店铺'
+        when 14 then '销售角色未达标' when 15 then '合格月不足' end,
     r.asin_merge_reason=coalesce(s.merge_reason,r.asin_merge_reason),
     r.replenish_block_reason=case
         when s.level_sort=12 then '禁补店铺'
@@ -3822,6 +3839,16 @@ def _regular_identity(row):
     return row["country_category"], row["seller_name_new"], row["seller_sku_adj"]
 
 
+def _no_daily_level(route, detail):
+    """Only an explicit failure in the final role check rules out both paths."""
+    periods = detail.get("periods", {})
+    if not route and any(periods.get(span, {}).get("passed") is False for span in ("180", "365")):
+        return 14
+    if route and detail.get("main_site") and detail.get("qualified_months", 0) < (2 if route == "B" else 1):
+        return 15
+    return 10
+
+
 def _regular_stage_row(row, decision, snapshot_date):
     """Use unrounded demand for both the time threshold and box rounding."""
     area, store, msku = _regular_identity(row)
@@ -3845,7 +3872,8 @@ def _regular_stage_row(row, decision, snapshot_date):
     can_receive = can_receive and not row["disabled"]
     qty = boxes = 0
     cover = arrival_days = lead_qty = arrival = base = need = lost = short = None
-    level = 10 if daily is None else 5
+    detail = json.loads(decision["regular_detail"])
+    level = _no_daily_level(route, detail) if daily is None else 5
     if daily is not None and daily > 0:
         cover = stock / daily
         arrival_days = cover - lead
@@ -3892,7 +3920,6 @@ def _regular_stage_row(row, decision, snapshot_date):
     reason = "，".join([*notes, decision["regular_reason"]])[:128]
     # A merged group's total can include non-displayed links. Save the actual
     # input instead of reconstructing it from the receiving store's stock.
-    detail = json.loads(decision["regular_detail"])
     detail["decision_stock_qty"] = float(stock)
     return dict(decision, cur_date=snapshot_date, daily_sales=daily, stock=stock,
                 regular_detail=json.dumps(detail, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
@@ -3960,6 +3987,11 @@ def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, param
             from etl.replenishment_advance import prepare_campaign, apply_campaign
             # Resolve active-campaign source evidence before replacing results.
             advance_context = prepare_campaign(params['snapshot_date'], schemas)
+            with conn.cursor() as check:
+                check.execute(f"""select 1 from `{schemas.target_schema}`.dashboard_replenishment_disabled_store_sync
+                    where trim(country_category) = '' limit 1""")
+                if check.fetchone():
+                    raise RuntimeError("禁补名单仍为旧版整店配置，请先运行 disabled_store_sync")
         with conn.cursor() as cursor:
             statements = (
                 build_replenishment_result_statements(schemas)

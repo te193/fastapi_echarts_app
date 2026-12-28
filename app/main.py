@@ -1,13 +1,15 @@
 import csv
 import io
-from contextlib import asynccontextmanager
+import logging
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, Optional
+from threading import Lock
+from typing import Callable, Literal, Optional
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -34,6 +36,9 @@ from .services.label_hub_export import label_hub_export_service
 from .services.label_hub_change_data import label_hub_change_service
 from .services.price_review_data import price_review_service
 from .services.replenishment_layer_trial import trial_service as replenishment_service
+from .services.replenishment_order_export import (
+    ORDER_FORMATS, RED_HEADERS, cache_order_results, order_columns, order_formulas,
+)
 from .services.replenishment_tracking_data import replenishment_tracking_service
 from .services.replenishment_tracking_summary_data import replenishment_tracking_summary_service
 from .services.return_goods_data import return_goods_service
@@ -50,6 +55,8 @@ TWO_DECIMAL_EXPORT_COLUMNS = {
 }
 CSV_FORMULA_PREFIXES = ("=", "+", "-", "@")
 REPLENISHMENT_EXPORT_HEADER_COMMENTS = {
+    "regular_route": "近期稳定（C）按近90天和最近三个完整自然月判定。历史优秀（B）按近180天和365天判定。",
+    "route_sales_roles": "取本次补货判定快照。C 展示近90天及最近三个完整自然月，B 展示近180天和365天。跟卖组按组员合计判定。",
     "fba_local_quantity": "FBA本地 = FBA总库存+本地库存",
     "total": "FBA总库存 = FBA可售+FBA预留+待调仓+标发在途+入库中",
     "available_total": "FBA可用库存 = FBA可售+待调仓+FBA预留+入库中（此字段可在业务配置中自定义）",
@@ -377,9 +384,10 @@ def is_replenishment_sales_concentrated(row: dict) -> bool:
     return sales_3d * 10 >= sales_7d * 7
 
 
-def is_disabled_replenishment_store_with_qty(row: dict, disabled_stores: set[str]) -> bool:
+def is_disabled_replenishment_store_with_qty(row: dict, disabled_stores: set[tuple[str, str]]) -> bool:
     store = str(row.get("seller_name_new") or "").strip().casefold()
-    if not store or store not in disabled_stores:
+    region = str(row.get("country_category") or "").strip()
+    if not store or not region or (store, region) not in disabled_stores:
         return False
     try:
         return Decimal(str(row.get("replenish_qty") or 0)) > 0
@@ -419,22 +427,22 @@ def add_replenishment_export_legend(workbook: Workbook, *, include_trial: bool =
     sheet.row_dimensions[2].height = 30
     sheet.append(["样式示例", "标注名称", "出现位置", "含义与触发条件", "阅读与处理建议"])
     entries = [
-        ("浅紫底色／深紫文字", "新品期", "补货计划整行", "运营状态日快照中302新品期。按国家类别、店铺和MSKU匹配，商品数据列使用浅紫底色。", "在新品标记列筛选浅紫。状态日期见导出标注。预警色优先显示在导出标注列，跟卖边框仍可识别。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
+        ("浅紫底色／深紫文字", "新品期", "各明细表整行", "运营状态日快照中302新品期。按国家类别、店铺和MSKU匹配，商品数据列使用浅紫底色。", "在新品标记列筛选浅紫。状态日期见导出标注。预警色优先显示在导出标注列，跟卖边框仍可识别。", REPLENISHMENT_NEW_PRODUCT_FILL, "7030A0"),
         *([
             ("浅绿底色", "直接补货", "新品补货处理", "上游建议与可执行量一致且大于0，未触发人工审核。", "建议日期与原因见导出标注。", REPLENISHMENT_TRIAL_ACTION_FILLS["直接补货"], None),
             ("浅黄底色", "人工审核", "新品补货处理", "新品补货后可售超过120天、资料缺失、数量冲突或命中禁补店铺提示。", "复核后再处理。", REPLENISHMENT_TRIAL_ACTION_FILLS["人工审核"], None),
             ("灰色底色", "暂缓补货", "新品补货处理", "无采购建议或没有可执行补货量。", "建议日期与原因见导出标注。", REPLENISHMENT_TRIAL_ACTION_FILLS["暂缓补货"], None),
         ] if include_trial else []),
-        ("黄色底色", "销量异常，请复核", "补货计划整行。新品期行见导出标注。", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
-        ("红色底色", "禁补店铺仍有补货量", "补货计划整行。新品期行见导出标注。", "店铺配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
-        ("橙色底色", "销量异常＋禁补店铺", "补货计划整行。新品期行见导出标注。", "同时触发黄色与红色条件，使用橙色提示。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
+        ("黄色底色", "销量异常，请复核", "各明细表整行。新品期行见导出标注。", "紧急/建议/计划补货且数量＞0；近7天销量≥10且近3天占比≥70%，或命中系统单日爆单提醒。", "复核销量集中或爆单对日销的影响；黄色不代表已确认销量造假。", REPLENISHMENT_SALES_CONCENTRATION_FILL, None),
+        ("红色底色", "禁补店铺仍有补货量", "各明细表整行。新品期行见导出标注。", "该店铺在当前国家类别配置为不补货，但本次导出补货数量＞0。", "核对店铺补货资格及承接链接；导出提示不自行清零。", REPLENISHMENT_DISABLED_STORE_FILL, None),
+        ("橙色底色", "销量异常＋禁补店铺", "各明细表整行。新品期行见导出标注。", "同时触发黄色与红色条件，使用橙色提示。", "两项原因均需复核，不是另一个独立等级。", REPLENISHMENT_COMBINED_WARNING_FILL, None),
         ("深蓝粗边框／浅蓝底色", "跟卖补货", "跟卖链接整行", "有补货量且未触发浅青标识的跟卖链接，整行加深蓝框并填浅蓝底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅蓝。新品期行同时有预警时，看蓝框和标注文字。", REPLENISHMENT_FOLLOW_FILL, None),
         ("深青绿色粗边框／浅青底色", "跟卖链接的原链接近30天无销量和库存", "跟卖链接整行", "对应原链接的30天销量、FBA可售和在途逐日均为0，且每天都有记录时，跟卖链接整行加深青框并填浅青底色。已有预警或新品底色时优先显示原色。", "在导出标注列筛选浅青。新品期行同时有预警时，看青框和标注文字。", REPLENISHMENT_FOLLOWED_INACTIVE_FILL, None),
         ("绿色文字", "低毛利，有满足条件的国家", "低毛利核查两列", "总角色为问题或瘦狗，且总日均销量＞1件/天、总毛利率＜5%；当前类别存在国家日均销量＞1件/天且毛利率＞5%。", "查看国家列的具体日销和毛利率；绿色不表示产品整体健康或审核通过。", None, "375623"),
         ("红色文字", "低毛利，无满足条件的国家", "低毛利核查两列", "满足同一总维度核查前提，但当前类别没有国家同时满足日均销量＞1件/天且毛利率＞5%。", "结合具体国家利润复核；没有国家记录按未经营跳过，不提示缺失国家。", None, "9C0006"),
-        ("换行文字", "导出标注", "补货计划最后一列", "逐项列出本行实际触发的销量异常、禁补店铺、跟卖及低毛利说明，可同时存在。", "先读文字原因，再看底色或边框；此列始终保留，不受业务列选择影响。", None, None),
+        ("换行文字", "导出标注", "各明细表最后一列", "逐项列出本行实际触发的销量异常、禁补店铺、跟卖及低毛利说明，可同时存在。", "先读文字原因，再看底色或边框；此列始终保留，不受业务列选择影响。", None, None),
         ("空白", "未触发该项提醒", "导出标注/低毛利核查", "仅表示本行未触发对应提醒；明星、潜力及其他未满足低毛利前提的行，低毛利两列留空。", "无底色或标注不等于审核通过，也不等于数据完整。", None, None),
-        ("深蓝表头", "栏目标题", "各Sheet的表头", "仅用于区分列标题，不具有业务预警含义。", "可筛选补货计划表头；首行与前两列已冻结。", PatternFill(fill_type="solid", fgColor="1F4E78"), "FFFFFF"),
+        ("深蓝表头", "栏目标题", "各Sheet的表头", "分表沿用补货数据模板，红字标出重点字段。", "可筛选各明细表表头；分表冻结至 MSKU，全部明细冻结前两列。", PatternFill(fill_type="solid", fgColor="1F4E78"), "FFFFFF"),
         ("文字提示", "库容已超占用/无剩余", "库容预警状态及说明", "直接读取店铺sid对应的当月仓储类型额度：来源剩余＜0为已超占用，剩余＝0为无剩余。四种销售角色均参与，不受低毛利核查前提限制。", "只提示，不清零、不压减、不拦截；商品类型仅为历史参考时单独说明，不隐藏已读取的店铺额度。", None, None),
         ("独立明细", "清货名单，禁止补货", "清货拦截明细（仅有正数需求时出现）", "仅列当前快照、国家类别、店铺及MSKU关键词范围内有正数参考需求的清货对象，不受角色、分层及MOQ筛选影响。参考需求量为拦截前数量，不可执行；其他链接可能承接需求，不代表整组补货净减少量。", "清货商品在补货计划中的数量、箱数及货值直接置零，旧快照导出同样拦截。明细保留拦截前需求量供核对。无正数记录不生成此Sheet。", None, None),
         ("文字提示", "本行补货超库容", "本行库容核查/本行预计超出", "本行体积＝补货件数×单件m³；本行体积＞所选类型有效剩余库容时预警，超出量＝max(0，本行体积－剩余)。相等不判超额。", "实际类型优先取FBA库存明细.仓储类型；缺失时按月仓储费分类估算并注明来源。尺寸优先最新Listing，其次月费表，最后SKU包装尺寸。只预警，不修改数量。", None, None),
@@ -446,6 +454,8 @@ def add_replenishment_export_legend(workbook: Workbook, *, include_trial: bool =
         ("文字提示", "商品类型未对应/店铺当月额度未提供", "店铺站点库容明细/补货体积核查说明", "商品类型未对应时仍列出已读取的各类型店铺额度；对应sid、月份或类型确实无记录时才说明额度未提供。", "标准件、大件、服装、鞋靴额度分开，不能混用或把缺失写成零。", None, None),
         ("文字提示", "预计库容不足", "库容预警状态及说明", "默认生成补货当月开始发货流程；整组新增需求体积完整且已核对平台占用时，将同期新增需求与剩余额度比较；需求＞剩余为不足。", "剩余额度已扣在库和开放货件，不能再次扣全部在途；确认发货月份不代表已核对整组需求和占用。", None, None),
         ("文字提示", "同期需求未超额", "库容预警状态及说明", "满足同一比较前提，整组同期新增需求≤剩余额度；恰好相等不判不足。", "仅指本次估算未超额，不表示平台许可或补货审核通过。", None, None),
+        ("分表规则", "可执行补货量", "各补货明细表", "前面分表只列可执行量大于零的商品。全部明细（含零补货）收录当前筛选范围内所有商品并保留原始导出值。", "分表与全部明细有重复，请勿跨表累加。分表调整补货数量后，箱数和货值自动更新，全部明细保持导出时的值。", None, None),
+        ("判定依据", "路径销售角色", "补货路径右侧", "近期稳定展示近90天及最近三个完整自然月。历史优秀展示近180天和365天。产品分类展示本链接销售角色。", "按补货快照取数。跟卖组按合并口径展示，本链接销售角色只反映当前链接。缺少依据标为待核。", None, None),
         ("文字提示", "库容待核", "库容预警状态及说明", "当前月读取该月最新DWD版本，接受当天或前一天采集；历史月读取该月月末归档。采集日期和平台更新时间分别展示。采集异常、额度“－”或单位未知时说明具体来源问题。", "当前月只保存最新版本，历史月按月底归档，都不能宣称复原所选历史日的实时库容。默认生成补货当月发货；商品类型、尺寸、整组需求与货件去重问题单独列在体积核查说明。", None, None),
     ]
     for index, (sample, label, location, meaning, action, fill, color) in enumerate(entries, start=4):
@@ -480,11 +490,92 @@ def add_replenishment_export_legend(workbook: Workbook, *, include_trial: bool =
     sheet.sheet_view.showGridLines = False
 
 
-def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = None) -> bytes:
+FULL_DETAIL_SHEET = "全部明细（含零补货）"
+REPLENISHMENT_SHEETS = {
+    "新品补货": "8056AF", "老品紧急补货": "DA4949", "老品建议补货": "E6A229",
+    "老品计划补货": "3577CD", FULL_DETAIL_SHEET: "8593A5",
+}
+ROUTE_LABELS = {"C": "近期稳定", "B": "历史优秀"}
+
+
+def _replenishment_sheet_name(row: dict) -> str | None:
+    if Decimal(str(row.get("replenish_qty") or 0)) <= 0:
+        return None
+    # A saved regular path takes precedence over later status and brand-year labels.
+    if row.get("regular_route") not in ROUTE_LABELS and (
+        row.get("new_product_mark") in ("新品期", "新品·测款扶持")
+        or row.get("trial_fixed_replenish_qty") or row.get("trial_stage")
+        or row.get("new_old_product") == "新品"
+    ):
+        return "新品补货"
+    levels = {1: "紧急补货", 2: "建议补货", 3: "计划补货"}
+    level = row.get("support_replenish_level") or levels.get(row.get("support_replenish_level_sort"))
+    return "老品" + level if level in levels.values() else "其他补货"
+
+
+def _replenishment_sheet_columns(columns: list[dict], title: str) -> list[dict]:
+    names = {column["name"] for column in columns}
+    # Reduced column selections cannot support the fixed X:AF formula references.
+    if title != FULL_DETAIL_SHEET and {"replenish_qty", "max_cg_box_pcs", "max_cg_price",
+                                       "max_cg_transport_costs"}.issubset(names):
+        result = order_columns(title == "新品补货")
+        role_label = next((c["label"] for c in columns if c["name"] == "abcd_category"), "本链接销售角色")
+        for column in result:
+            if column["name"] == "abcd_category":
+                column["comment"] = role_label + "。跟卖组的判定角色见老品分表右侧的路径销售角色。"
+        return result
+    if "support_replenish_level" in names:
+        order = ["seller_sku_adj", "max_sku", "seller_name_new", "country_category",
+                 "support_replenish_level", "replenish_qty", "replenish_block_reason",
+                 "moq_status", "regular_reason", "replenish_box_qty", "replenish_cost",
+                 "regular_route", "route_sales_roles", "abcd_category"]
+        priority = {name: i for i, name in enumerate(order)}
+        columns = sorted(columns, key=lambda c: priority.get(c["name"], len(order)))
+    return [*columns, {"name": "export_annotations", "label": "导出标注"}]
+
+
+def build_replenishment_xlsx(
+    payload: dict, disabled_stores: set[tuple[str, str]] | None = None,
+    *, progress: Callable[[str, int, int], None] | None = None,
+) -> bytes:
     workbook = Workbook()
-    worksheet = workbook.active
-    worksheet.title = "补货计划"
-    columns = [*payload["columns"], {"name": "export_annotations", "label": "导出标注"}]
+    workbook.remove(workbook.active)
+    groups = {name: [] for name in REPLENISHMENT_SHEETS if name != FULL_DETAIL_SHEET}
+    for row in payload["rows"]:
+        target = _replenishment_sheet_name(row)
+        if target:
+            groups.setdefault(target, []).append(row)
+    groups[FULL_DETAIL_SHEET] = payload["rows"]
+    total = len(payload["rows"])
+    if progress:
+        progress("preparing", 0, total)
+    caches = {}
+    for index, (name, rows) in enumerate(groups.items(), 1):
+        worksheet = workbook.create_sheet(name)
+        worksheet.sheet_properties.tabColor = REPLENISHMENT_SHEETS.get(name, "487F88")
+        columns = _replenishment_sheet_columns(payload["columns"], name)
+        # Count each filtered record once, never its copies in order sheets or appendices.
+        on_rows = progress if name == FULL_DETAIL_SHEET else None
+        cached = _write_replenishment_sheet(worksheet, columns, rows, disabled_stores, on_rows)
+        if cached:
+            caches[f"xl/worksheets/sheet{index}.xml"] = cached
+    if progress:
+        progress("packing", total, total)
+    workbook.active = next((i for i, rows in enumerate(groups.values()) if rows), 0)
+    add_replenishment_clearance_sheet(workbook, payload.get("clearance_rows", []))
+    add_replenishment_export_legend(
+        workbook, include_trial=any(c["name"] == "trial_replenishment_action" for c in payload["columns"])
+    )
+    output = io.BytesIO()
+    workbook.save(output)
+    return cache_order_results(output.getvalue(), caches)
+
+
+def _write_replenishment_sheet(worksheet, columns, rows, disabled_stores, progress=None):
+    is_order = worksheet.title != FULL_DETAIL_SHEET and "width" in columns[0]
+    cached = {}
+    order_font = Font(name="等线", size=11)
+    order_heading = Alignment(horizontal="center", vertical="center", wrap_text=True)
     review_colors = {"qualified": "375623", "none": "9C0006", "insufficient": "666666"}
     normal_alignment = Alignment(vertical="center", wrap_text=False)
     annotation_alignment = Alignment(vertical="center", wrap_text=True)
@@ -507,9 +598,9 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
         ) for column_index in range(1, len(columns) + 1)
     }
     normalized_disabled_stores = {
-        str(store).strip().casefold()
-        for store in (disabled_stores or set())
-        if str(store).strip()
+        (store.strip().casefold(), region.strip())
+        for store, region in (disabled_stores or set())
+        if store.strip() and region.strip()
     }
 
     for column_index, column in enumerate(columns, start=1):
@@ -519,9 +610,17 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
         cell.alignment = Alignment(wrap_text=True, vertical="center")
         width = 16
         if column["name"] in {"seller_sku_adj", "max_sku", "max_asin", "seller_name_new"}:
-            width = 24
+            width = {"seller_name_new": 17, "max_sku": 20, "seller_sku_adj": 20}.get(column["name"], 24)
+        elif column["name"] in {"replenish_qty", "replenish_box_qty", "country_category", "support_replenish_level"}:
+            width = 13
         elif column["name"] in {"low_margin_review_note", "qualifying_country_metrics", "export_annotations"}:
             width = 55 if column["name"] != "export_annotations" else 42
+        elif column["name"] == "route_sales_roles":
+            width = 64
+        elif column["name"] == "regular_route":
+            width = 25
+        elif column["name"] in {"regular_reason", "replenish_block_reason"}:
+            width = 42
         elif column["name"] in {"new_product_mark", "trial_replenishment_action", "trial_post_support_days"}:
             width = 24
         elif column["name"] in {"capacity_note", "capacity_quota_summary", "capacity_product_note", "capacity_match_basis"}:
@@ -530,14 +629,22 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             width = 32
         elif column["name"].startswith("capacity_"):
             width = 24
+        if is_order:
+            width = column["width"]
+            cell.fill = PatternFill(fill_type="solid", fgColor="5B9BD5")
+            cell.font = Font(name="等线", size=11, bold=True,
+                             color="FF0000" if column["name"] in RED_HEADERS else "000000")
+            cell.alignment = order_heading
         worksheet.column_dimensions[get_column_letter(column_index)].width = width
-        if column["name"] in REPLENISHMENT_EXPORT_HIDDEN_COLUMNS:
+        show_reason = worksheet.title == FULL_DETAIL_SHEET and column["name"] in {"replenish_block_reason", "moq_status"}
+        if column["name"] in REPLENISHMENT_EXPORT_HIDDEN_COLUMNS and not show_reason:
             worksheet.column_dimensions[get_column_letter(column_index)].hidden = True
-        comment_text = REPLENISHMENT_EXPORT_HEADER_COMMENTS.get(column["name"])
+        comment_text = column.get("comment") or REPLENISHMENT_EXPORT_HEADER_COMMENTS.get(column["name"])
         if comment_text:
             cell.comment = Comment(comment_text, "看板系统")
 
-    for row_index, row in enumerate(payload["rows"], start=2):
+    for row_index, row in enumerate(rows, start=2):
+        formulas = order_formulas(row, row_index, cached) if is_order else {}
         highlight_row = is_replenishment_sales_concentrated(row)
         disabled_store_row = is_disabled_replenishment_store_with_qty(
             row,
@@ -563,6 +670,8 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             annotations.append(f"采购建议：{row['trial_advice_note']}")
         if row.get("replenish_block_reason") == "清货名单，禁止补货":
             annotations.append("清货名单，补货数量已置零")
+        elif row.get("moq_status") == "低于最小起订量" and row.get("calculated_replenish_qty"):
+            annotations.append(f"起订前需求 {row['calculated_replenish_qty']} 件，低于最小起订量")
         if highlight_row:
             annotations.append("销量异常，请复核")
         if disabled_store_row:
@@ -598,18 +707,40 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
             value = annotation_text if column["name"] == "export_annotations" else xlsx_cell_value(row.get(column["name"]), column["name"])
             if column["name"] == "trial_replenishment_action":
                 value = trial_action
+            elif column["name"] == "regular_route":
+                if worksheet.title == "新品补货" or (not value and row.get("trial_fixed_replenish_qty")):
+                    value = "新品试销" if row.get("trial_fixed_replenish_qty") or row.get("trial_stage") else "新品补货"
+                else:
+                    value = ROUTE_LABELS.get(value, value) or ("待核" if is_order else "")
+            elif column["name"] in formulas:
+                value = formulas[column["name"]]
             if column["name"] == "low_margin_review_note" and isinstance(value, str):
                 value = value.replace("；", "；\n").replace("站点日均销量", "站点\n日均销量").replace("同时满足：", "同时满足：\n")
             elif column["name"] == "capacity_note" and isinstance(value, str):
                 value = value.replace("；", "；\n")
+            if value == "" and not row_fill and column["name"] != "export_annotations":
+                continue
             cell = worksheet.cell(
                 row=row_index,
                 column=column_index,
                 value=value,
             )
             cell.alignment = annotation_alignment if column["name"] == "export_annotations" else normal_alignment
+            if column["name"] in {"route_sales_roles", "regular_reason", "replenish_block_reason"} and value:
+                cell.alignment = annotation_alignment
+                width = worksheet.column_dimensions[get_column_letter(column_index)].width
+                lines = sum(max(1, (len(line) * 2 + int(width) - 1) // int(width)) for line in str(value).splitlines())
+                worksheet.row_dimensions[row_index].height = max(worksheet.row_dimensions[row_index].height, lines * 17 + 6)
             if column["name"] in TWO_DECIMAL_EXPORT_COLUMNS and cell.value != "":
                 cell.number_format = "0.00"
+            if is_order:
+                cell.font = order_font
+                if column["name"] in ORDER_FORMATS:
+                    cell.number_format = ORDER_FORMATS[column["name"]]
+                if column["name"] in {"max_local_name", "marketplace_status", "seller_name_concat", "product_tags"} and value:
+                    cell.alignment = annotation_alignment
+                    lines = 1 + sum(2 if ord(c) > 127 else 1 for c in str(value)) // (column["width"] - 2)
+                    worksheet.row_dimensions[row_index].height = max(worksheet.row_dimensions[row_index].height, lines * 17 + 6)
             fill = annotation_fill if column["name"] == "export_annotations" else row_fill
             if column["name"] == "trial_replenishment_action":
                 fill = REPLENISHMENT_TRIAL_ACTION_FILLS.get(trial_action, fill)
@@ -639,21 +770,17 @@ def build_replenishment_xlsx(payload: dict, disabled_stores: set[str] | None = N
                 cell.border = followed_inactive_borders[column_index]
             elif follow_replenishment_row:
                 cell.border = follow_borders[column_index]
+        if progress:
+            progress("writing", row_index - 1, len(rows))
 
-    worksheet.row_dimensions[1].height = 44
-    worksheet.freeze_panes = "C2" if len(columns) > 2 else "A2"
+    worksheet.row_dimensions[1].height = 42.75 if is_order else 44
+    worksheet.freeze_panes = "D2" if is_order else ("C2" if len(columns) > 2 else "A2")
     worksheet.auto_filter.ref = worksheet.dimensions
-    add_replenishment_clearance_sheet(workbook, payload.get("clearance_rows", []))
-    add_replenishment_export_legend(
-        workbook, include_trial=any(column["name"] == "trial_replenishment_action" for column in columns)
-    )
-    output = io.BytesIO()
-    workbook.save(output)
-    return output.getvalue()
+    return cached
 
 
 def add_replenishment_clearance_sheet(workbook: Workbook, rows: list[dict]) -> None:
-    """A five-column appendix only for positive demand; keep the main sheet untouched."""
+    """Show blocked positive demand separately from executable quantities."""
     positive = [row for row in rows if Decimal(str(row.get("reference_qty") or 0)) > 0]
     if not positive:
         return
@@ -2023,14 +2150,16 @@ def api_replenishment(
     store: str = Query(default="all"),
     keyword: str = Query(default=""),
     moq_status: str = Query(default="all"),
-    category_period_days: int = Query(default=30),
+    category_period_days: int = Query(default=90),
     sort_field: str = Query(default=""),
     sort_dir: str = Query(default=""),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=10, le=100),
+    page_size: int = Query(default=50, ge=0, le=500, description="每页条数，0 表示当前筛选的全部记录"),
+    decision_path: str = Query(default="all", pattern="^(all|B|C|302)$"),
 ) -> dict:
     return replenishment_service.get_payload(
         snapshot_date=snapshot_date,
+        decision_path=decision_path,
         level=level,
         category=category,
         site=site,
@@ -2045,35 +2174,85 @@ def api_replenishment(
     )
 
 
+# Only live row counters are kept. A poll on another worker falls back to indeterminate UI.
+_export_progress_lock = Lock()
+_export_progress: dict[str, dict] = {}
+_EXPORT_ID_PATTERN = "^[0-9a-f]{32}$"
+
+
+@contextmanager
+def _track_export(export_id: str | None):
+    if not export_id:
+        yield None
+        return
+    with _export_progress_lock:
+        if export_id in _export_progress:
+            raise HTTPException(status_code=409, detail="此导出任务正在进行，请等待完成。")
+        _export_progress[export_id] = {"stage": "querying"}
+
+    def report(stage, rows, total):
+        with _export_progress_lock:
+            _export_progress[export_id] = {"stage": stage, "rows": rows, "total": total}
+
+    try:
+        yield report
+    finally:
+        with _export_progress_lock:
+            _export_progress.pop(export_id, None)
+
+
+@app.get("/api/replenishment/export/progress")
+async def api_replenishment_export_progress(
+    response: Response, x_export_id: str = Header(pattern=_EXPORT_ID_PATTERN),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    with _export_progress_lock:
+        return _export_progress.get(x_export_id, {"stage": "unavailable"})
+
+
 @app.get("/api/replenishment/export")
 def api_replenishment_export(
     snapshot_date: str = Query(default=""),
     level: str = Query(default="all"),
     category: str = Query(default="all"),
-    category_period_days: int = Query(default=30),
+    category_period_days: int = Query(default=90),
     site: str = Query(default="all"),
     store: str = Query(default="all"),
     keyword: str = Query(default=""),
     moq_status: str = Query(default="all"),
     sort_field: str = Query(default=""),
     sort_dir: str = Query(default=""),
+    decision_path: str = Query(default="all", pattern="^(all|B|C|302)$"),
+    x_export_id: str | None = Header(default=None, pattern=_EXPORT_ID_PATTERN),
 ) -> StreamingResponse:
-    payload = replenishment_service.get_export_payload(
-        snapshot_date=snapshot_date,
-        level=level,
-        category=category,
-        category_period_days=category_period_days,
-        site=site,
-        store=store,
-        keyword=keyword,
-        moq_status=moq_status,
-        sort_field=sort_field,
-        sort_dir=sort_dir,
-    )
-    disabled_stores = replenishment_service.get_non_replenishment_stores()
-    content = build_replenishment_xlsx(payload, disabled_stores)
+    with _track_export(x_export_id) as progress:
+        failure = "无法读取补货明细，请稍后重试。"
+        try:
+            payload = replenishment_service.get_export_payload(
+                snapshot_date=snapshot_date,
+                decision_path=decision_path,
+                level=level,
+                category=category,
+                category_period_days=category_period_days,
+                site=site,
+                store=store,
+                keyword=keyword,
+                moq_status=moq_status,
+                sort_field=sort_field,
+                sort_dir=sort_dir,
+            )
+            disabled_stores = replenishment_service.get_non_replenishment_stores()
+            failure = "无法生成补货 Excel 文件，请稍后重试。"
+            content = build_replenishment_xlsx(payload, disabled_stores, progress=progress)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Replenishment export failed")
+            raise HTTPException(status_code=500, detail=failure) from exc
     filename = f"replenishment_{payload.get('snapshot_date') or snapshot_date or date.today().isoformat()}.xlsx"
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
+    headers["X-Export-Rows"] = str(len(payload["rows"]))
+    headers["Cache-Control"] = "no-store"
     return StreamingResponse(
         iter([content]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -2111,7 +2290,7 @@ def api_replenishment_level_flow(
     site: str = Query(default="all"),
     store: str = Query(default="all"),
     keyword: str = Query(default=""),
-    category_period_days: int = Query(default=30),
+    category_period_days: int = Query(default=90),
 ) -> dict:
     return replenishment_service.get_level_flow(
         snapshot_date=snapshot_date,
@@ -2183,7 +2362,7 @@ def api_replenishment_tracking_summary(
     summary_stage: str = Query(default="all"),
     level_flow_stage: str = Query(default="all"),
     detail_stage: str = Query(default=""),
-    category_period_days: int = Query(default=30),
+    category_period_days: int = Query(default=90),
     history_level: str = Query(default="all"),
     product_category: str = Query(default="all"),
     site: str = Query(default="all"),

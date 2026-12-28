@@ -57,7 +57,7 @@
         render();
       });
     });
-    ["levelSelect", "categoryPeriodSelect", "siteSelect", "storeSelect"].forEach(function (id) {
+    ["levelSelect", "siteSelect", "storeSelect"].forEach(function (id) {
       var node = document.getElementById(id);
       if (node) node.addEventListener("change", function () {
         if (state.active) {
@@ -245,7 +245,7 @@
       summary_stage: state.summary_stage || "all",
       level_flow_stage: state.level_flow_stage || "all",
       detail_stage: state.detail_stage || "",
-      category_period_days: valueOf("categoryPeriodSelect", "30"),
+      category_period_days: 90,
       history_level: state.history_level || "all",
       product_category: state.product_category || "all",
       site: valueOf("siteSelect", "all"),

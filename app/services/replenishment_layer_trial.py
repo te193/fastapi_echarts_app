@@ -1,5 +1,5 @@
 """Original replenishment service with display-layer-only overrides on the trial branch."""
-from .replenishment_data import ReplenishmentDataService, parse_day
+from .replenishment_data import MAX_PAGE_SIZE, ReplenishmentDataService, parse_day
 from .replenishment_level_preview import build_preview_rows, load_zero_stock_group_evidence
 from etl.replenishment_roles import expression_period, role_aggregate_sql
 import re
@@ -149,17 +149,18 @@ class ReplenishmentLayerTrialService(ReplenishmentDataService):
         return sorted(result,key=lambda r:(r['cur_level_sort'] or r['prev_level_sort'] or 99,r['seller_sku_adj']))
 
     def _level_flow_rows(self, conn, selected_date, prev_date, category, site, store, keyword,
-                         category_expr, level, flow_type):
+                         category_expr, level, flow_type, regular_fields=False):
         # Read each dated snapshot once; avoid joining two repeated role subqueries.
         params=self._with_display_level_params({'snapshot_date':selected_date,'prev_date':prev_date,
                                                 'role_period_days':expression_period(category_expr)})
-        clauses=['r.cur_date in (%(snapshot_date)s,%(prev_date)s)']
+        clauses=['r.cur_date in (%(snapshot_date)s,%(prev_date)s)', "trim(r.seller_sku_adj) not in ('', '-')"]
+        flow_level, flow_sort = self._snapshot_levels(regular_fields, 'r')
         for name,column,value in [('site','country_category',site),('store','seller_name_new',store)]:
             if value and value!='all':
                 clauses.append(f'r.{column}=%({name})s');params[name]=value
         with conn.cursor() as cursor:
             cursor.execute(f'''select r.cur_date,r.country_category,r.seller_name_new,r.seller_sku_adj,r.max_sku,
-                {self._display_level_expr('r')} flow_level,{self._display_level_sort_expr('r')} flow_sort,
+                {flow_level} flow_level,{flow_sort} flow_sort,
                 r.replenish_qty,r.replenish_cost,r.inventory_support_days,
                 r.support_inventory_qty,r.available_total,r.stock_up_num,r.local_quantity,
                 r.sc_quantity_purchase_plan,r.daily_avg_sales,r.final_sales_30d,r.asin_merge_flag
@@ -186,9 +187,11 @@ class ReplenishmentLayerTrialService(ReplenishmentDataService):
             return items, total
         # Reuse the original displayed quantity/level expressions for the comparison.
         # The original procurement expressions, support days and quantities are not overridden.
-        predicates = []
+        # Read the date once on large selections, then keep only requested links.
+        full_date = len(items) > MAX_PAGE_SIZE
+        predicates = ["1=1"] if full_date else []
         query_params = self._with_display_level_params(dict(params))
-        for n, item in enumerate(items):
+        for n, item in enumerate(() if full_date else items):
             predicates.append(f'(r.country_category=%(country_{n})s and r.seller_name_new=%(store_{n})s and r.seller_sku_adj=%(msku_{n})s)')
             query_params.update({f'country_{n}': item['country'], f'store_{n}': item['store'], f'msku_{n}': item['msku']})
         original_level = ReplenishmentDataService._display_level_expr(self, 'r')
@@ -204,6 +207,10 @@ class ReplenishmentLayerTrialService(ReplenishmentDataService):
                 from dashboard_pur_plan_replenish_data r where r.cur_date=%(snapshot_date)s
                 and ({' or '.join(predicates)})''', query_params)
             raw_rows = cursor.fetchall()
+            if full_date:
+                keys = {(i['country'], i['store'], i['msku']) for i in items}
+                raw_rows = [r for r in raw_rows if
+                            (r['country_category'], r['seller_name_new'], r['seller_sku_adj']) in keys]
             tight = {(r['country_category'], r['seller_name_new'], r['seller_sku_adj']): r['sale_tight'] for r in raw_rows}
             group_evidence = load_zero_stock_group_evidence(cursor, raw_rows)
             preview = {(i['country'], i['store'], i['msku']): i
@@ -212,6 +219,8 @@ class ReplenishmentLayerTrialService(ReplenishmentDataService):
             info = preview[(item['country'], item['store'], item['msku'])]
             item.update({key: info[key] for key in ('original_level', 'preview_support_days',
                         'preview_fulfillable_qty', 'preview_daily_sales', 'calculation_reason', 'calculation_scope', 'special_states')})
+            if item['original_level'] == '未取得日销':
+                item['original_level'] = item['level']
             item['fulfillment_risk_label'] = ('可售紧张' if tight[(item['country'], item['store'], item['msku'])]
                 and item['level'] not in ('紧急补货', '建议补货', '计划补货', '无法计算') else '')
         return items, total

@@ -103,6 +103,32 @@ def read_rows(service, conn, *, regular=True, level="all"):
     return {r["msku"]: r for r in items}, {r["seller_sku_adj"]: r for r in export}, summary
 
 
+def test_large_pages_and_all_keep_missing_data_last_across_page_boundaries(service):
+    with sqlite3.connect(":memory:") as db:
+        conn = Snapshot(db, regular=True)
+        for n in range(503):
+            conn.add(f"SKU-{n:03d}", regular_rule_version=VERSION, daily_avg_sales=None,
+                     regular_reason="近90天未达标，近180天角色未达标",
+                     support_replenish_level="未取得日销", support_replenish_level_sort=10)
+        for n in range(2):
+            conn.add(f"A-{n}", regular_rule_version=VERSION, daily_avg_sales=None,
+                     support_replenish_level="数据缺失", support_replenish_level_sort=10)
+
+        def page(size, number=1, level="all", sort=""):
+            filters, params = service._build_where(DAY.isoformat(), level, "all", "all", "all", "", regular_fields=True)
+            return service._items(conn, filters, params, sort, "asc", number, size)[0]
+
+        rows = page(0, 5)
+        assert len(rows) == 505 and [r["msku"] for r in rows[-2:]] == ["A-0", "A-1"]
+        assert len(page(0, level="数据缺失")) == 2
+        assert page(0, level="禁补店铺") == []
+        assert page(0, sort="msku")[-1]["level"] == "数据缺失"
+        for size in (50, 200, 500):
+            assert len(page(size)) == size
+            assert page(size, 2) == rows[size:size * 2]
+        assert page(500, 99) == rows[500:]
+
+
 def test_regular_rows_preserve_missing_daily_and_keep_below_moq_demand_separate(service):
     with sqlite3.connect(":memory:") as db:
         conn = Snapshot(db, regular=True)
@@ -123,6 +149,32 @@ def test_regular_rows_preserve_missing_daily_and_keep_below_moq_demand_separate(
         assert export["moq"]["replenish_box_qty"] == export["moq"]["replenish_cost"] == 0
         assert summary["replenish_qty"] == summary["replenish_cost"] == 0
         assert list(read_rows(service, conn, level="未取得日销")[0]) == ["pause"]
+
+
+def test_unavailable_daily_levels_and_placeholders_match_in_filters_items_and_exports(service):
+    with sqlite3.connect(":memory:") as db:
+        conn = Snapshot(db, regular=True)
+        old = dict(regular_rule_version=VERSION, daily_avg_sales=None,
+                   support_replenish_level="未取得日销", support_replenish_level_sort=10)
+        for msku in ("-", " - ", " ", ""):
+            conn.add(msku, **old)
+        conn.add("A-1", regular_reason="逐月不稳定，近365天角色未达标", **old)
+        conn.add("B", regular_reason="缺近180天标签或组员周期合计，日表不足180天", **old)
+        conn.add("C", regular_route="B", regular_reason="路径B仅有1个合格月，至少需要2个", **old)
+        conn.add("D", regular_rule_version=VERSION, daily_avg_sales=None,
+                 support_replenish_level="销售角色未达标", support_replenish_level_sort=14)
+        assert read_rows(service, conn)[2]["sku_count"] == 4
+        for level, rank, expected in [("销售角色未达标", 14, {"A-1", "D"}), ("数据缺失", 10, {"B"}),
+                                      ("合格月不足", 15, {"C"})]:
+            items, _, summary = read_rows(service, conn, level=level)
+            assert set(items) == expected and summary["replenish_qty"] == 0
+            assert all((item["level"], item["level_sort"]) == (level, rank) for item in items.values())
+            filters, params = service._build_where(DAY.isoformat(), level, "all", "all", "all", "", regular_fields=True)
+            export = service._export_items(conn, filters, params, "", "", [
+                "seller_sku_adj", "support_replenish_level", "support_replenish_level_sort", "replenish_qty",
+                "regular_rule_version"])
+            assert {(r["seller_sku_adj"], r["support_replenish_level"], r["support_replenish_level_sort"])
+                    for r in export} == {(msku, level, rank) for msku in expected}
 
 
 def test_filters_keep_one_recipient_and_split_theoretical_and_live_suggestions(service):
@@ -315,3 +367,36 @@ def test_stale_history_restore_does_not_add_a_box_to_regular_results(service):
         assert items["inactive"]["replenish_qty"] == export["inactive"]["replenish_qty"] == 0
         assert items["legacy"]["replenish_qty"] == export["legacy"]["replenish_qty"] == 15
         assert summary["replenish_qty"] == 15 and summary["replenish_cost"] == 45
+
+
+def test_role_and_snapshot_route_filters_match_summary_and_export(service):
+    with sqlite3.connect(":memory:") as db:
+        conn = Snapshot(db, True)
+        role = dict(role_daily_sales_30d=4, role_margin_rate_30d=.22)
+        conn.add("history", 240, regular_rule_version=VERSION, regular_route="B", **role)
+        conn.add("recent", 120, regular_rule_version=VERSION, regular_route="C")
+        conn.add("trial", 100, trial_fixed_replenish_qty=100, **role)
+        conn.add("paused", 0, replenish_block_reason="新品期无有效采购建议")
+        expr = service._product_category_metric_sql(30)["category_expr"]
+
+        def scope(level="all", category="all", path="all"):
+            return service._build_where(DAY.isoformat(), level, category, "all", "all", "",
+                                        category_expr=expr, regular_fields=True, has_trial=True, decision_path=path)
+
+        filters, params = scope()
+        layer, = service._level_summary(conn, filters, params, expr)
+        assert layer["path_mix"] == [
+            {"path": "B", "count": 1, "positive": 1},
+            {"path": "C", "count": 1, "positive": 1},
+            {"path": "302", "count": 2, "positive": 1},
+        ]
+        assert service._summary(conn, filters, params)["trial_total"]["qty"] == 100
+        for where, expected in [
+            (scope("建议补货", "潜力产品", "B"), {"history"}),
+            (scope("建议补货", "潜力产品", "302"), {"trial"}),
+            (scope(path="302"), {"trial", "paused"}),
+            (scope("302 · 有建议"), {"trial"}),
+        ]:
+            assert service._summary(conn, *where)["sku_count"] == len(expected)
+            rows = service._export_items(conn, *where, "", "", ["seller_sku_adj"])
+            assert {row["seller_sku_adj"] for row in rows} == expected

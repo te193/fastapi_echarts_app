@@ -113,14 +113,14 @@ def test_empty_exports_skip_source_and_repeated_exports_reuse_bounded_cache():
 
 def test_export_new_product_fills_entire_data_row_and_preserves_overlap_markers():
     rows = []
-    for flags in ({}, {"sales_spike_flag": 1}, {"seller_name_new": "blocked"},
+    for flags in ({}, {"sales_spike_flag": 1}, {"seller_name_new": "blocked", "country_category": "北美站"},
                   {"fllow_flag": "是"}, {"new_product_mark": ""}):
         rows.append(dict({"seller_sku_adj": "NEW", "new_product_mark": "新品·测款扶持",
                           "operation_status_date": "2026-11-16", "replenish_qty": 20,
                           "support_replenish_level_sort": 1}, **flags))
     columns = [{"name": name, "label": name} for name in
                ("seller_sku_adj", "new_product_mark", "replenish_qty")]
-    wb = load_workbook(BytesIO(main.build_replenishment_xlsx({"columns": columns, "rows": rows}, {"blocked"})))
+    wb = load_workbook(BytesIO(main.build_replenishment_xlsx({"columns": columns, "rows": rows}, {("blocked", "北美站")})))
     sheet = wb.active
     for row in sheet.iter_rows(min_row=2, max_row=5, max_col=3):
         assert all(cell.fill.patternType == "solid" and cell.fill.fgColor.rgb == "FFEDE4F7" for cell in row)
@@ -130,13 +130,15 @@ def test_export_new_product_fills_entire_data_row_and_preserves_overlap_markers(
     assert sheet["D4"].fill.fgColor.rgb.endswith("F4CCCC")
     assert sheet["D5"].fill.fgColor.rgb.endswith("9DC3E6")
     assert sheet["A5"].border.top.color.rgb.endswith("4472C4")
-    assert sheet["A6"].fill.fill_type is None
+    assert sheet.max_row == 5
+    assert wb["老品紧急补货"]["A2"].fill.fill_type is None
+    assert wb["老品紧急补货"]["C2"].value == 20
     assert "新品·测款扶持" in sheet["D2"].value
     assert "2026-11-16" in sheet["D2"].value
-    assert all(sheet.cell(i, 3).value == 20 for i in range(2, 7))
+    assert all(sheet.cell(i, 3).value == 20 for i in range(2, 6))
     legend = wb["颜色与标注说明"]
     assert legend["B4"].value == "新品期"
-    assert legend["C4"].value == "补货计划整行"
+    assert legend["C4"].value == "各明细表整行"
     assert all(cell.fill.fgColor.rgb == "FFEDE4F7" for cell in legend[4])
 
 

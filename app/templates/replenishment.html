@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_layer_trial.css') }}?v=20261111a">
-<link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_decision.css') }}?v=20261223a">
+<link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_layer_trial.css') }}?v=20261224role90">
+<link rel="stylesheet" href="{{ url_for('static', path='css/replenishment_decision.css') }}?v=20261224levels">
 <style>
   #regularSummary:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin:0 0 16px; }
   #regularSummary .segmented-tabs { display:flex; flex-wrap:wrap; margin:0; border-radius:14px; }
@@ -11,6 +11,64 @@
   #regularSummary .regular-warning { color:#974600; }
   #regularSummary button:hover:not(.active) { background:#fff; color:var(--ink); }
   #levelTabs { flex-wrap:wrap; border-radius:16px; }
+  #exportReplenishmentBtn {
+    position:relative; isolation:isolate; overflow:hidden;
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+    width:7.5em; max-width:100%; height:calc(1lh + 22px);
+    transition:background-color .2s, border-color .2s, color .2s;
+  }
+  #exportReplenishmentBtn svg { width:1em; height:1em; flex:none; }
+  #exportReplenishmentBtn[data-state]:not([data-state="idle"]) { padding:0 5px; }
+  #exportReplenishmentBtn[data-state]:not([data-state="idle"]) svg { display:none; }
+  #exportReplenishmentBtn:disabled #exportLabel {
+    font-size:14px; line-height:17px; font-variant-numeric:tabular-nums; white-space:nowrap;
+  }
+  #exportLabel small { display:block; font-size:12px; line-height:15px; }
+  #exportReplenishmentBtn[data-state="failed"] #exportLabel { font-size:12px; }
+  @media (max-width:680px) { #exportReplenishmentBtn { width:100%; } }
+  #exportReplenishmentBtn:disabled { opacity:1; cursor:wait; }
+  #exportReplenishmentBtn:enabled:hover { background:var(--brand-soft); }
+  #exportReplenishmentBtn .export-fill {
+    position:absolute; inset:0 auto 0 0; z-index:-1; pointer-events:none;
+    width:var(--export-progress, 0%); background:var(--brand); opacity:.17;
+    transition:width .25s ease;
+  }
+  #exportReplenishmentBtn[data-state="waiting"] .export-fill {
+    width:52%; transition:none; animation:export-sweep 1.25s ease-in-out infinite;
+    background:linear-gradient(90deg,transparent,var(--brand),transparent); opacity:.24;
+  }
+  @keyframes export-sweep { from { transform:translateX(-100%); } to { transform:translateX(195%); } }
+  #exportReplenishmentBtn[data-state="writing"] { color:var(--text); }
+  #exportReplenishmentBtn[data-state="done"] {
+    background:var(--teal); border-color:var(--teal); color:white; cursor:default;
+  }
+  #exportReplenishmentBtn[data-state="done"] .export-fill { background:var(--teal); opacity:1; }
+  #exportReplenishmentBtn[data-state="failed"] { color:var(--danger); border-color:var(--danger); }
+  #exportReplenishmentBtn[data-state="failed"] .export-fill { transition:none; }
+  #exportReplenishmentBtn[data-state="failed"]:hover { background:var(--danger-soft); }
+  @media (prefers-reduced-motion:reduce) {
+    #exportReplenishmentBtn, #exportReplenishmentBtn .export-fill { transition:none; }
+    #exportReplenishmentBtn[data-state="waiting"] .export-fill { animation:none; width:100%; }
+  }
+  .replenish-export:not([hidden]) {
+    --accent:var(--brand);
+    display:flex; align-items:center; gap:12px; position:fixed; bottom:22px; left:50%; transform:translateX(-50%);
+    z-index:1200; width:max-content; max-width:min(430px, calc(100vw - 32px)); box-sizing:border-box;
+    padding:14px 12px 14px 18px; border:1px solid var(--line); border-left:4px solid var(--accent);
+    background:var(--panel-solid); color:var(--text); box-shadow:var(--shadow); border-radius:14px;
+    font-size:14px; line-height:1.5;
+  }
+  .replenish-export[data-state="success"] { --accent:var(--teal); }
+  .replenish-export[data-state="error"] { --accent:var(--danger); }
+  .replenish-export-mark { flex:none; font-size:20px; font-weight:800; color:var(--accent); }
+  .replenish-export[data-state="success"] .replenish-export-mark::before { content:"✓"; }
+  .replenish-export[data-state="error"] .replenish-export-mark::before { content:"!"; }
+  .replenish-export small { display:block; margin-top:2px; color:var(--muted); overflow-wrap:anywhere; font-size:12px; }
+  .replenish-export :is(a,button) { flex:none; color:var(--brand); cursor:pointer; font-size:13px; font-weight:600; text-decoration:none; }
+  .replenish-export button { background:none; border:0; padding:4px; }
+  .replenish-export :is(a,button):hover { text-decoration:underline; }
+  #exportNoticeClose { color:var(--muted); font-size:19px; line-height:1; }
+  @media (max-width:540px) { .replenish-export:not([hidden]) { bottom:16px; gap:8px; } }
 </style>
 {% endblock %}
 
@@ -47,15 +105,6 @@
       <select id="levelSelect"></select>
     </label>
     <label class="filter-control">
-      <span>&#20998;&#31867;&#21608;&#26399;</span>
-      <select id="categoryPeriodSelect">
-        <option value="7">7&#22825;</option>
-        <option value="14">14&#22825;</option>
-        <option value="30" selected>30&#22825;</option>
-        <option value="90">90&#22825;</option>
-      </select>
-    </label>
-    <label class="filter-control">
       <span>&#22269;&#23478;&#31867;&#21035;</span>
       <select id="siteSelect"></select>
     </label>
@@ -72,7 +121,7 @@
       <input id="orderKeywordInput" type="search" placeholder="&#25628;&#32034; PP / PO / CR / QC / R / FBA / SP">
     </label>
     <label class="filter-control">
-      <span>本链接销售角色</span>
+      <span>本链接销售角色 · 近90天</span>
       <select id="salesRoleSelect">
         <option value="all">&#20840;&#37096;&#38144;&#21806;&#35282;&#33394;</option>
         <option value="&#26126;&#26143;&#20135;&#21697;">&#26126;&#26143;&#20135;&#21697;</option>
@@ -96,7 +145,21 @@
   </div>
 
   <div id="summaryGrid" class="alert-stats-grid opportunity-stats-grid"></div>
-  <div id="regularSummary" aria-label="常规补货建议" hidden></div>
+  <div id="regularSummary" aria-label="补货建议" hidden></div>
+  <details class="role-guide">
+    <summary>销售角色怎么分？为什么补货路径和角色不同？</summary>
+    <p>本链接按库存区域、店铺和 MSKU 汇总近 90 天数据。日销用 90 天销量除以 90，订单毛利率用同周期预估订单毛利合计除以销售额合计。按原值比较，缺少必要数据时显示未分类。</p>
+    <ul>
+      <li>日销为 0 属于问题产品。日销大于 0 且不足 1 件时，毛利率达到 15% 为瘦狗，否则为问题。</li>
+      <li>日销达到 1 件时，毛利率低于 15% 为瘦狗，达到 15% 为潜力。日销 1 至 5 件且毛利率达到 25%，或日销超过 5 件且毛利率达到 20%，升为明星。</li>
+    </ul>
+    <p>上方角色只看本链接近 90 天的整体表现。补货路径按补货日快照判断，跟卖组按组汇总。达标指日销至少 1 件且订单毛利率至少 15%。</p>
+    <ul>
+      <li><b>C 近期稳定</b>　近 90 天达标，且最近三个完整自然月逐月达标。</li>
+      <li><b>B 历史优秀</b>　近 90 天未达标或逐月表现不稳定，且近 180 天和 365 天均达标。</li>
+      <li><b>302 新品试销</b>　单独看试销阶段、到货时库存和采购条件。进入测算也可能没有建议量。</li>
+    </ul>
+  </details>
   <div id="layerVizGrid" class="replenishment-viz-grid"></div>
   <div id="levelTabs" class="segmented-tabs alert-type-tabs"></div>
 
@@ -109,7 +172,7 @@
       <div class="alert-table-actions">
         <button id="sortQtyBtn" class="ghost-button" type="button">&#25353;&#34917;&#36135;&#25968;</button>
         <button id="sortSupportBtn" class="ghost-button" type="button">&#25353;&#25903;&#25745;&#22825;&#25968;</button>
-        <button id="exportReplenishmentBtn" class="ghost-button" type="button">&#23548;&#20986;&#24403;&#21069;&#26126;&#32454;</button>
+        <button id="exportReplenishmentBtn" class="ghost-button" type="button" aria-live="polite" aria-atomic="true"><span class="export-fill" aria-hidden="true"></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span id="exportLabel">导出明细</span></button>
       </div>
     </div>
     <div id="tableWrap" class="alert-table-wrap replenishment-table-wrap ag-grid-shell"></div>
@@ -121,9 +184,12 @@
       <label class="page-size-control">
         <span>&#27599;&#39029;</span>
         <select id="pageSizeSelect">
-          <option value="20" selected>20&#26465;</option>
-          <option value="50">50&#26465;</option>
+          <option value="20">20&#26465;</option>
+          <option value="50" selected>50&#26465;</option>
           <option value="100">100&#26465;</option>
+          <option value="200">200条</option>
+          <option value="500">500条</option>
+          <option value="0">全部</option>
         </select>
       </label>
       <button id="prevPageBtn" class="ghost-button" type="button">&#19978;&#19968;&#39029;</button>
@@ -278,8 +344,21 @@
 </aside>
 {% endblock %}
 
+{% block overlay %}
+<div id="exportNotice" class="replenish-export" hidden>
+  <span class="replenish-export-mark" aria-hidden="true"></span>
+  <div role="status" aria-live="polite" aria-atomic="true">
+    <strong id="exportNoticeTitle"></strong>
+    <small id="exportNoticeDetail"></small>
+  </div>
+  <a id="exportDownload" hidden>重新下载</a>
+  <button type="button" id="exportRetry" hidden>重试</button>
+  <button type="button" id="exportNoticeClose" aria-label="关闭导出提示">×</button>
+</div>
+{% endblock %}
+
 {% block scripts %}
-<script src="{{ url_for('static', path='js/replenishment_decision.js') }}?v=20261223a"></script>
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261223decision"></script>
-<script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20260727stagefilters1"></script>
+<script src="{{ url_for('static', path='js/replenishment_decision.js') }}?v=20261224levels"></script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261224export5"></script>
+<script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20261224role90"></script>
 {% endblock %}

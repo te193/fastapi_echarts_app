@@ -27,7 +27,7 @@ def test_existing_store_dependency_keeps_production_copy_flow():
     conn.cursor.return_value.__enter__.return_value.rowcount = 9
     item = replenishment_test_db.CopyTable("dashboard_replenishment_disabled_store_sync", "1 = 1")
     with patch.object(replenishment_test_db, "connect_source", create=True) as source, \
-         patch.object(replenishment_test_db, "common_columns", return_value=["seller_name_new"]):
+         patch.object(replenishment_test_db, "common_columns", return_value=["seller_name_new", "country_category"]):
         assert replenishment_test_db.copy_table(conn, "prod_schema", "test_schema", item, {}) == 9
     source.assert_not_called()
 

@@ -284,11 +284,13 @@ class ExportHeaderTests(unittest.TestCase):
         self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[3]))
 
     def test_disabled_replenishment_store_requires_positive_exported_quantity(self):
-        disabled_stores = {"tboke"}
+        disabled_stores = {("tboke", "北美站")}
         cases = [
-            ({"seller_name_new": "Tboke", "replenish_qty": 50}, True),
-            ({"seller_name_new": "TBOKE", "replenish_qty": Decimal("0.01")}, True),
-            ({"seller_name_new": "Tboke", "replenish_qty": 0}, False),
+            ({"seller_name_new": "Tboke", "country_category": "北美站", "replenish_qty": 50}, True),
+            ({"seller_name_new": "TBOKE", "country_category": " 北美站 ", "replenish_qty": Decimal("0.01")}, True),
+            ({"seller_name_new": "Tboke", "country_category": "北美站", "replenish_qty": 0}, False),
+            ({"seller_name_new": "Tboke", "country_category": "欧洲站", "replenish_qty": 50}, False),
+            ({"seller_name_new": "Tboke", "replenish_qty": 50}, False),
             ({"seller_name_new": "booyee", "replenish_qty": 50}, False),
             ({"seller_name_new": "", "replenish_qty": 50}, False),
         ]
@@ -350,7 +352,7 @@ class ExportHeaderTests(unittest.TestCase):
                     "final_sales_7d": 10,
                 },
                 {
-                    "seller_name_new": "Tboke",
+                    "seller_name_new": "Tboke", "country_category": "北美站",
                     "seller_sku_adj": "RED-1",
                     "fllow_flag": "是",
                     "replenish_qty": 50,
@@ -359,7 +361,7 @@ class ExportHeaderTests(unittest.TestCase):
                     "final_sales_7d": 10,
                 },
                 {
-                    "seller_name_new": "Tboke",
+                    "seller_name_new": "Tboke", "country_category": "北美站",
                     "seller_sku_adj": "ORANGE-1",
                     "fllow_flag": "是",
                     "replenish_qty": 50,
@@ -371,15 +373,15 @@ class ExportHeaderTests(unittest.TestCase):
         }
 
         workbook = load_workbook(
-            BytesIO(main.build_replenishment_xlsx(payload, {"tboke"})),
+            BytesIO(main.build_replenishment_xlsx(payload, {("tboke", "北美站")})),
             read_only=False,
         )
         worksheet = workbook.active
 
         expected_fills = {
-            4: "FFF2CC",
-            5: "F4CCCC",
-            6: "F4B183",
+            3: "FFF2CC",
+            4: "F4CCCC",
+            5: "F4B183",
         }
         for row_index, expected_fill in expected_fills.items():
             self.assertTrue(
@@ -397,8 +399,8 @@ class ExportHeaderTests(unittest.TestCase):
             self.assertEqual("FF9DC3E6", cell.fill.fgColor.rgb, cell.coordinate)
         self.assertTrue(worksheet["A2"].border.left.color.rgb.endswith("4472C4"))
         self.assertTrue(worksheet["F2"].border.right.color.rgb.endswith("4472C4"))
-        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[3]))
-        self.assertTrue(all(cell.border.top.style is None for cell in worksheet[3]))
+        self.assertTrue(all(cell.fill.fill_type is None for cell in workbook[main.FULL_DETAIL_SHEET][3]))
+        self.assertTrue(all(cell.border.top.style is None for cell in workbook[main.FULL_DETAIL_SHEET][3]))
 
     def test_replenishment_xlsx_fills_follower_rows_with_teal_when_origin_is_inactive(self):
         payload = {
@@ -450,7 +452,7 @@ class ExportHeaderTests(unittest.TestCase):
             ],
             "rows": [
                 {
-                    "seller_name_new": "Tboke",
+                    "seller_name_new": "Tboke", "country_category": "北美站",
                     "seller_sku_adj": "RED-1",
                     "replenish_qty": 50,
                     "support_replenish_level_sort": 1,
@@ -458,7 +460,7 @@ class ExportHeaderTests(unittest.TestCase):
                     "final_sales_7d": 10,
                 },
                 {
-                    "seller_name_new": "Tboke",
+                    "seller_name_new": "Tboke", "country_category": "北美站",
                     "seller_sku_adj": "ORANGE-1",
                     "replenish_qty": 50,
                     "support_replenish_level_sort": 1,
@@ -474,7 +476,7 @@ class ExportHeaderTests(unittest.TestCase):
                     "final_sales_7d": 10,
                 },
                 {
-                    "seller_name_new": "Tboke",
+                    "seller_name_new": "Tboke", "country_category": "北美站",
                     "seller_sku_adj": "NORMAL-1",
                     "replenish_qty": 0,
                     "support_replenish_level_sort": 1,
@@ -485,7 +487,7 @@ class ExportHeaderTests(unittest.TestCase):
         }
 
         workbook = load_workbook(
-            BytesIO(main.build_replenishment_xlsx(payload, {"tboke"})),
+            BytesIO(main.build_replenishment_xlsx(payload, {("tboke", "北美站")})),
             read_only=False,
         )
         worksheet = workbook.active
@@ -493,7 +495,7 @@ class ExportHeaderTests(unittest.TestCase):
         self.assertTrue(all(cell.fill.fgColor.rgb.endswith("F4CCCC") for cell in worksheet[2]))
         self.assertTrue(all(cell.fill.fgColor.rgb.endswith("F4B183") for cell in worksheet[3]))
         self.assertTrue(all(cell.fill.fgColor.rgb.endswith("FFF2CC") for cell in worksheet[4]))
-        self.assertTrue(all(cell.fill.fill_type is None for cell in worksheet[5]))
+        self.assertTrue(all(cell.fill.fill_type is None for cell in workbook[main.FULL_DETAIL_SHEET][5]))
 
 
 if __name__ == "__main__":

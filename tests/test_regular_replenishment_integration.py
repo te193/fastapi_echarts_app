@@ -1,5 +1,6 @@
 """Offline contracts for the regular path. No database credentials are required."""
 import json
+import sqlite3
 import sys
 from datetime import date
 from decimal import Decimal
@@ -98,6 +99,43 @@ def test_unqualified_objects_are_not_mislabeled_as_zero_sales_or_recovered(route
     assert result["level_sort"] == 10
     assert "r.history_recovery_flag=0" in update._REGULAR_UPDATE
     assert "r.sales_change_rate_adj=null, r.sales_adj_factor=1" in update._REGULAR_UPDATE
+
+
+@pytest.mark.parametrize("route,detail,expected", [
+    (None, {"periods": {"90": {"passed": False}, "180": {"passed": None}}}, 10),
+    (None, {"periods": {"90": {"passed": False}, "180": {"passed": False}}}, 14),
+    (None, {"periods": {"180": {"passed": True}, "365": {"passed": False}}}, 14),
+    ("B", {"main_site": "德国", "qualified_months": 1}, 15),
+    ("C", {"main_site": "英国", "qualified_months": 0}, 15),
+    ("B", {"main_site": None, "qualified_months": 0}, 10),
+])
+def test_no_daily_level_uses_decision_evidence_and_keeps_restrictions(route, detail, expected):
+    args = dict(regular_route=route, daily_sales=None, regular_detail=json.dumps(detail))
+    row = _snapshot(_row(), **args)
+    assert row["level_sort"] == expected and row["qty"] == 0 and row["daily_sales"] is None
+    assert _snapshot(_row(disabled=1), **args)["level_sort"] == 12
+    assert _snapshot(_row(asin_merge_target="other/M"), **args)["level_sort"] == 11
+
+
+def test_daily_candidate_sql_drops_only_empty_and_placeholder_mskus():
+    sql = update.REPLENISHMENT_RESULT_SQL.split("create temporary table tmp_pur_plan_candidate_keys as")[1].split(";")[0]
+    sql = sql.replace("etl_datasync_test.dashboard_product_performance_daily", "daily")
+    sql = sql.replace(" separator ','", "")  # SQLite defaults to the same comma separator.
+    sql = sql.replace("%(candidate_start_date)s", "1").replace("%(biz_date)s", "1")
+    with sqlite3.connect(":memory:") as db:
+        db.execute("create table daily(dt_date, country_category, seller_name_new, seller_sku_adj, local_sku, seller_name)")
+        db.executemany("insert into daily values(1, 'UK', 'shop', ?, '', 'shop')",
+                       [(value,) for value in (None, "", " ", "-", " - ", "ABC-123", "-UK")])
+        assert {r[2] for r in db.execute(sql)} == {"ABC-123", "-UK"}
+    assert "trim(listing.seller_sku) not in ('', '-')" in update.REPLENISHMENT_RESULT_SQL
+    assert "trim(seller_sku_adj) not in ('', '-')" in update.INSERT_SALABLE_DAYS_SQL
+
+
+def test_invalid_msku_cannot_pass_publish_check():
+    conn, cursor = _connection([])
+    cursor.fetchone.return_value = {"row_count": 1, "invalid_msku_count": 1}
+    with pytest.raises(RuntimeError, match="占位 MSKU"):
+        update.validate_replenishment_result(conn, SCHEMAS, PARAMS)
 
 
 def test_real_samples_use_inventory_and_moq_separately():
@@ -229,6 +267,7 @@ def test_incomplete_write_is_fatal():
 def test_order_and_rollback(monkeypatch, legacy, fail):
     events = []
     conn, cursor = _connection([] if fail == "empty" else [_row()])
+    cursor.fetchone.return_value = None  # no unscoped legacy rows
     source = object()
 
     def build(connection, schemas, params, *, source_conn):
@@ -243,7 +282,7 @@ def test_order_and_rollback(monkeypatch, legacy, fail):
     monkeypatch.setattr(update, "apply_fixed_trial_quantities", lambda *a, **kw: events.append("trial"))
     monkeypatch.setattr(update, "refresh_replenishment_sales_spike_flags", lambda *a, **kw: 0)
     if fail == "empty":
-        cursor.fetchone.side_effect = [{"row_count": 0}, {"candidate_count": 0, "allowed_count": 0}]
+        cursor.fetchone.side_effect = [None, {"row_count": 0}, {"candidate_count": 0, "allowed_count": 0}]
     else:
         monkeypatch.setattr(update, "validate_replenishment_result", lambda *a: 1)
     monkeypatch.setattr(update, "refresh_clearance_audit", lambda *a: None)

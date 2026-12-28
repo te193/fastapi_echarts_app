@@ -78,7 +78,9 @@
     'B 按主站排名选前 2 至 3 个合格月，月均值与平滑日销取小。少于 2 个月暂停常规补货。',
     '平滑日销用最近 90 个非旺季自然日的有货销量，除以有货天数与 45 中的较大值。'
   ];
-  LEVEL_HELP['未取得日销'] = ['未通过角色筛选，或选月和有货记录不足。具体原因见常规补货判定说明。'];
+  LEVEL_HELP['数据缺失'] = ['缺少判定所需的角色标签、周期记录或补货日销依据，不能据此认定销量为零。点击未补原因可查缺少的周期。'];
+  LEVEL_HELP['销售角色未达标'] = ['近期稳定路径未通过，历史优秀路径的 180 天或 365 天角色也未达标。点击未补原因可查各周期销量和毛利率。'];
+  LEVEL_HELP['合格月不足'] = ['已通过销售角色筛选，但用于计算补货日销的合格月不足。路径 B 至少需要 2 个月，路径 C 至少需要 1 个月。'];
   LEVEL_HELP['非承接链接'] = ['合并组在承接链接上计入建议量，此行不重复补货。'];
   LEVEL_HELP['禁补店铺'] = ['当前店铺禁止补货。'];
   LEVEL_HELP['无可承接补货店铺'] = ['当前合并组没有可承接建议的链接。'];
@@ -127,7 +129,6 @@
     local: "\u672c\u5730\u5728\u4ed3",
     purchasePlan: "\u8ba1\u5212\u91c7\u8d2d\u6570",
     sales30d: "30\u5929\u9500\u91cf",
-    categoryPeriod: "\u5206\u7c7b\u5468\u671f",
     periodSalableDailySales: "天链接日均销量",
     periodProfitRate: "\u5929\u8ba2\u5355\u6bdb\u5229\u7387",
     needQty: "\u9700\u6c42\u91cf",
@@ -185,11 +186,12 @@
     snapshot_date: query.get("snapshot_date") || "",
     level: query.get("level") || "all",
     category: query.get("category") || "all",
+    decision_path: ["B", "C", "302"].includes(query.get("decision_path")) ? query.get("decision_path") : "all",
     site: query.get("site") || "all",
     store: query.get("store") || "all",
     keyword: query.get("keyword") || "",
     moq_status: query.get("moq_status") || "all",
-    category_period_days: [7, 14, 30, 90].indexOf(Number(query.get("category_period_days"))) >= 0 ? Number(query.get("category_period_days")) : 30,
+    category_period_days: 90,
     sort_field: query.get("sort_field") || "",
     sort_dir: query.get("sort_dir") || "",
     page: Number(query.get("page") || 1),
@@ -220,9 +222,10 @@
 
   function init() {
     [
-      "datePickerBtn", "datePickerValue", "datePickerPanel", "levelSelect", "categoryPeriodSelect", "siteSelect", "storeSelect", "keywordInput", "orderKeywordInput", "salesRoleSelect", "clearFiltersBtn",
+      "datePickerBtn", "datePickerValue", "datePickerPanel", "levelSelect", "siteSelect", "storeSelect", "keywordInput", "orderKeywordInput", "salesRoleSelect", "clearFiltersBtn",
       "periodHint", "summaryGrid", "regularSummary", "layerVizGrid", "levelTabs", "tableWrap", "paginationInfo", "paginationNumbers", "pageSizeSelect",
       "prevPageBtn", "nextPageBtn", "sortQtyBtn", "sortSupportBtn", "exportReplenishmentBtn",
+      "exportLabel", "exportNotice", "exportNoticeTitle", "exportNoticeDetail", "exportDownload", "exportRetry", "exportNoticeClose",
       "countryDrawerMask", "countryDrawer", "countryDrawerTitle", "countryDrawerSubtitle", "countryDrawerCloseBtn",
       "countryPeriodTabs", "countrySummaryGrid", "countryMetricsWrap", "regularDetail",
       "decisionTabs", "decisionView", "countriesView", "countryMetricsPanel", "decisionScroll", "decisionKicker",
@@ -238,14 +241,16 @@
   function bindEvents() {
     [
       ["levelSelect", "level"],
-      ["categoryPeriodSelect", "category_period_days"],
       ["siteSelect", "site"],
       ["storeSelect", "store"],
       ["salesRoleSelect", "category"]
     ].forEach(function (pair) {
       elements[pair[0]].addEventListener("change", function () {
-        state[pair[1]] = pair[1] === "category_period_days" ? Number(this.value || 30) : this.value;
-        if (pair[1] === "level") state.moq_status = "all";
+        state[pair[1]] = this.value;
+        if (pair[1] === "level") {
+          state.moq_status = "all";
+          state.decision_path = "all";
+        }
         state.page = 1;
         render();
       });
@@ -287,11 +292,11 @@
     elements.clearFiltersBtn.addEventListener("click", function () {
       state.level = "all";
       state.category = "all";
+      state.decision_path = "all";
       state.site = "all";
       state.store = "all";
       state.keyword = "";
       state.moq_status = "all";
-      state.category_period_days = 30;
       state.sort_field = "";
       state.sort_dir = "";
       state.page = 1;
@@ -315,16 +320,19 @@
       render();
     });
     elements.sortQtyBtn.addEventListener("click", function () {
+      state.page = 1;
       state.sort_field = "replenish_qty";
       state.sort_dir = state.sort_dir === "desc" ? "asc" : "desc";
       render();
     });
     elements.sortSupportBtn.addEventListener("click", function () {
+      state.page = 1;
       state.sort_field = "support_days";
       state.sort_dir = state.sort_dir === "asc" ? "desc" : "asc";
       render();
     });
     elements.exportReplenishmentBtn.addEventListener("click", exportReplenishment);
+    elements.exportNoticeClose.addEventListener("click", dismissExportNotice);
     elements.tableWrap.addEventListener("click", function (event) {
       var copyButton = event.target.closest("[data-replenishment-copy]");
       if (copyButton) {
@@ -383,13 +391,14 @@
     var current = ++token;
     writeQuery();
     elements.tableWrap.innerHTML = '<div class="empty-state compact">' + text.loading + '</div>';
-    app.apiGet("/api/replenishment", state).then(function (payload) {
+    app.apiGet("/api/replenishment", state, state.page_size === 0 ? {timeoutMs: 120000} : {}).then(function (payload) {
       if (current !== token) return;
       var regularLevel = (meta && meta.levels || []).some(function (item) {
         return item.regular_only && item.key === state.level;
       });
       meta = payload.meta || meta || {};
-      if (regularLevel && !(payload.summary || {}).regular_total) {
+      if ((regularLevel || (state.decision_path && state.decision_path !== "all")) && !(payload.summary || {}).regular_total) {
+        state.decision_path = "all";
         state.level = "all";
         state.page = 1;
         render();
@@ -431,7 +440,6 @@
   function syncControls() {
     elements.datePickerValue.textContent = state.snapshot_date || "--";
     elements.levelSelect.value = state.level || "all";
-    elements.categoryPeriodSelect.value = String(state.category_period_days || 30);
     elements.salesRoleSelect.value = state.category || "all";
     elements.siteSelect.value = state.site || "all";
     elements.storeSelect.value = state.store || "all";
@@ -470,6 +478,8 @@
     return value ? "已知 " + formatCurrency(value) : "货值不完整";
   }
 
+  var PATH_NAMES = { B: "B 历史优秀", C: "C 近期稳定", "302": "302 新品试销" };
+
   function renderRegularSummary(summary) {
     var area = elements.regularSummary;
     var groups = summary.regular_suggestions || [];
@@ -479,26 +489,37 @@
       return formatNumber(row.count) + ' 条 · ' + formatNumber(row.qty) + ' 件 · ' + knownCost(row.cost, row.missing_cost_count);
     }
     function buttons(label, rows) {
-      return '<div class="segmented-tabs alert-type-tabs" aria-label="' + label + '">' + rows.map(function (row) {
+      return '<div class="regular-group"><span>' + label + '</span><div class="segmented-tabs alert-type-tabs" aria-label="' + label + '">' + rows.map(function (row) {
         var name = app.escapeHtml(row.filter);
         return '<button type="button" data-regular="' + name + '" class="' + (state.level === row.filter ? "active" : "") + '">' +
           app.escapeHtml(row.label || row.filter) + '　' + amounts(row) + '</button>';
-      }).join("") + '</div>';
+      }).join("") + '</div></div>';
     }
+    var paths = groups.filter(function (row) { return row.path; }).map(function (row) {
+      return Object.assign({}, row, {label: PATH_NAMES[row.path] || row.label});
+    });
+    if (summary.trial_total) paths.push(Object.assign({filter: "302 · 有建议", label: PATH_NAMES["302"]}, summary.trial_total));
+    var selected = PATH_NAMES[state.decision_path];
     var total = summary.regular_total;
     var other = summary.other_total;
     var warning = total && total.missing_cost_count ? '<small class="regular-warning">常规建议中有 ' + formatNumber(total.missing_cost_count) +
       ' 条缺采购价、头程费或货值，保留件数，仅汇总已知货值。</small>' : '';
     area.innerHTML = '<div class="regular-totals"><strong>常规补货　' + (total ? amounts(total) : '') + '</strong>' +
-      (other && other.count ? '<span>专项等其他补货　' + amounts(other) + '</span>' : '') + '</div>' +
-      buttons('按路径', groups.slice(0, 2)) +
-      buttons('按承接状态', groups.slice(2).filter(function (row) {
-        return row.filter !== '缺销售状态' || row.count || row.filter === state.level;
-      })) + warning + '<small>顶部汇总包含专项和常规停售理论量。两组按钮分别按路径与承接状态拆分同一批常规建议，点击筛选，再次点击取消。链接角色按所选周期展示，常规路径以补货日判定为准。</small>';
+      (other && other.count ? '<span>新品及其他专项　' + amounts(other) + '</span>' : '') + '</div>' +
+      (selected ? '<button type="button" class="path-clear">已筛选 ' + selected + '　×</button>' : '') +
+      buttons('有补货量', paths) +
+      buttons('常规承接状态', groups.filter(function (row) {
+        return !row.path && (row.filter !== '缺销售状态' || row.count || row.filter === state.level);
+      })) + warning + '<small>点击角色或路径筛选明细，再次点击取消。「有量」指建议量大于 0，含停售理论量。</small>';
+    var clear = area.querySelector('.path-clear');
+    if (clear) clear.addEventListener('click', function () {
+      selectLayerDetails(state.level, state.category);
+    });
     area.querySelectorAll('[data-regular]').forEach(function (button) {
       button.addEventListener('click', function () {
         state.level = state.level === button.dataset.regular ? 'all' : button.dataset.regular;
         state.moq_status = 'all';
+        state.decision_path = 'all';
         state.page = 1;
         render();
       });
@@ -528,7 +549,11 @@
         return [
           '<div class="replenish-layer-row level-' + app.escapeHtml(String(row.sort || "")) + active + '" data-level="' + app.escapeHtml(level) + '" role="button" tabindex="0">',
           '<span class="layer-mark">' + layerGlyph(row.sort) + '</span>',
-          '<span class="layer-name"><span class="layer-title"><span>' + app.escapeHtml(level) + '</span>' + renderLevelHelp(level, (payload.summary || {}).regular_total) + '</span><small>' + formatNumber(row.sku_count) + ' MSKU</small>' + renderFlowChips(row) + renderCategoryMix(row.category_mix, row.sku_count, level) + '</span>',
+          '<span class="layer-name"><span class="layer-title"><span>' + app.escapeHtml(level) + '</span>' + renderLevelHelp(level, (payload.summary || {}).regular_total) + '<small>' + formatNumber(row.sku_count) + ' MSKU</small></span>',
+          renderFlowChips(row),
+          renderCategoryMix(row.category_mix, row.sku_count, level),
+          row.path_mix && row.path_mix.length && Number(row.sort) <= 3 ? renderPathMix(row.path_mix, level) : "",
+          '</span>',
           '<strong>' + formatNumber(row.replenish_qty) + '</strong>',
           '<strong>' + knownCost(row.replenish_cost, row.missing_cost_count) + '</strong>',
           '<span class="layer-progress"><i style="width:' + width + '%"></i></span>',
@@ -564,6 +589,7 @@
         state.moq_status = "below_minimum";
         state.level = "all";
         state.category = "all";
+        state.decision_path = "all";
         state.page = 1;
         render();
       });
@@ -572,7 +598,15 @@
       node.addEventListener("click", function (event) {
         event.preventDefault();
         event.stopPropagation();
-        selectLayerDetails(this.dataset.level || "all", this.dataset.category || "all");
+        var category = this.dataset.category;
+        selectLayerDetails(this.dataset.level, state.category === category ? "all" : category, state.decision_path);
+      });
+    });
+    Array.from(elements.layerVizGrid.querySelectorAll("[data-path]")).forEach(function (node) {
+      node.addEventListener("click", function (event) {
+        event.stopPropagation();
+        var path = this.dataset.path;
+        selectLayerDetails(this.dataset.pathLevel, state.category, state.decision_path === path ? "all" : path);
       });
     });
     Array.from(elements.layerVizGrid.querySelectorAll("[data-flow-type]")).forEach(function (node) {
@@ -584,18 +618,19 @@
     });
     Array.from(elements.layerVizGrid.querySelectorAll("[data-level]:not([data-category])")).forEach(function (node) {
       node.addEventListener("click", function (event) {
-        if (event.target.closest(".layer-help")) return;
+        if (event.target.closest(".layer-help, .layer-category-mix button")) return;
         selectLayerDetails(this.dataset.level || "all", "all");
       });
       node.addEventListener("keydown", function (event) {
-        if (event.key !== "Enter" && event.key !== " ") return;
+        if (event.target !== this || (event.key !== "Enter" && event.key !== " ")) return;
         event.preventDefault();
         selectLayerDetails(this.dataset.level || "all", "all");
       });
     });
   }
 
-  function selectLayerDetails(level, category) {
+  function selectLayerDetails(level, category, path) {
+    state.decision_path = path || "all";
     state.level = level || "all";
     state.category = category || "all";
     state.moq_status = "all";
@@ -631,21 +666,32 @@
       itemMap[row.category] = row;
     });
     var orderedItems = CATEGORY_MIX_ORDER.map(function (category) {
-      return itemMap[category];
-    }).filter(Boolean);
+      return itemMap[category] || {category: category, sku_count: 0};
+    });
     var extraItems = (rows || []).filter(function (row) {
       return row && row.category && CATEGORY_MIX_ORDER.indexOf(row.category) < 0;
     });
-    var items = orderedItems.concat(extraItems).filter(function (row) { return Number(row.sku_count || 0) > 0; });
-    if (!items.length) return "";
+    var items = orderedItems.concat(extraItems);
     var denominator = Number(total || 0) || items.reduce(function (sum, row) {
       return sum + Number(row.sku_count || 0);
     }, 0) || 1;
-    return '<span class="layer-category-mix">' + items.sort(categoryOrder).map(function (row) {
+    return '<span class="layer-category-mix"><span class="mix-label">本链接角色 · ' + state.category_period_days + '天</span>' + items.sort(categoryOrder).map(function (row) {
       var count = Number(row.sku_count || 0);
       var category = row.category || "-";
-      var active = state.level === level && state.category === category ? " active" : "";
-      return '<button type="button" class="' + categoryTone(category) + active + '" data-level="' + app.escapeHtml(level || "all") + '" data-category="' + app.escapeHtml(category) + '">' + app.escapeHtml(category) + ' ' + formatNumber(count) + '<b>' + formatPercent(count / denominator) + '</b></button>';
+      var active = state.category === category ? " active" : "";
+      return '<button type="button" class="' + categoryTone(category) + active + '" aria-pressed="' + Boolean(active) + '"' +
+        (count || active ? '' : ' disabled') + ' data-level="' + app.escapeHtml(level || "all") + '" data-category="' + app.escapeHtml(category) + '">' + app.escapeHtml(category) + ' ' + formatNumber(count) + '<b>' + formatPercent(count / denominator) + '</b></button>';
+    }).join("") + '</span>';
+  }
+
+  function renderPathMix(rows, level) {
+    return '<span class="layer-category-mix path-mix"><span class="mix-label">补货路径</span>' + rows.map(function (row) {
+      var active = state.decision_path === row.path;
+      var label = PATH_NAMES[row.path];
+      var detail = row.count ? '<b>有量 ' + formatNumber(row.positive) + '</b>' : '';
+      return '<button type="button" class="' + (active ? 'active' : '') + '" data-path="' + app.escapeHtml(row.path) +
+        '" data-path-level="' + app.escapeHtml(level) + '" aria-pressed="' + active + '"' + (row.count || active ? '' : ' disabled') +
+        '>' + app.escapeHtml(label) + ' ' + formatNumber(row.count) + detail + '</button>';
     }).join("") + '</span>';
   }
 
@@ -663,6 +709,10 @@
   }
 
   function renderFlowChips(row) {
+    // Movement compares entire levels across snapshots. A path is specific to one snapshot.
+    if (state.decision_path !== "all" || (meta.levels || []).some(function (item) {
+      return item.regular_only && item.key === state.level;
+    })) return "";
     var flow = row.flow || {};
     var level = row.level || "";
     var chips = [
@@ -1018,7 +1068,7 @@
       row._lead_time_key = "lead-time-" + index;
       window.replenishmentLeadTimeRowMap[row._lead_time_key] = row;
     });
-    var categoryPeriod = Number(payload.category_period_days || state.category_period_days || 30);
+    var categoryPeriod = state.category_period_days;
     window.replenishmentCountryRowMap = rows.reduce(function (map, row) {
       map[countryRowKey(row)] = row;
       return map;
@@ -1035,8 +1085,10 @@
         { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: '总库存可支撑天数', field: 'support_days', colId: 'total_support_days', width: 174, sortable: false, type: 'numericColumn', headerTooltip: '总库存可支撑天数＝采购库存池÷补货日销。包含FBA可用、FBA在途、本地库存池、海外仓可用及海外仓在途。历史快照按当时已采集范围展示。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
-        { headerName: '补货路径', field: 'regular_route', width: 158, hide: !regular, sortable: false,
-          headerTooltip: '点击路径，查看本次补货的选月、日销和数量依据', cellRenderer: renderDecisionLink },
+        { headerName: '补货路径 / 未补原因', field: 'regular_route', width: 218, sortable: false,
+          valueGetter: function (params) { return params.data && window.replenishmentDecision.decision(params.data)?.label; },
+          tooltipValueGetter: function (params) { return params.data && window.replenishmentDecision.decision(params.data)?.reason; },
+          headerTooltip: '点击查看销售角色、试销采购资格、到货库存和起订量。分层反映可售情况，可执行采购量还需通过其他条件。', cellRenderer: renderDecisionLink },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
         { headerName: "库容预警", field: "capacity_status_label", width: 240, sortable: false, tooltipField: "capacity_tooltip", tooltipComponent: CapacityTooltip, headerTooltip: "自动匹配商品仓储类型，比较本行和店铺同类型的全量补货体积与剩余库容。悬停查看体积、剩余及超出量；只预警，不改补货数量。", cellRenderer: renderDashCell },
@@ -1052,7 +1104,7 @@
           } },
         numberColumn(categoryPeriod + text.periodSalableDailySales, "category_daily_sales_30d", 158, 2),
         { headerName: categoryPeriod + text.periodProfitRate, field: "profit_rate_30d", width: 120, type: "numericColumn", sort: colSort("profit_rate_30d"), cellRenderer: function (params) { return window.kanbanGrid.percent(params.value, 2); } },
-        { headerName: "本链接销售角色", field: "category", width: 148, sort: colSort("category"), headerTooltip: "按所选周期统计本链接的销售角色。常规补货资格、跟卖合并结果见常规补货路径和判定说明。" },
+        { headerName: "本链接销售角色 · 90天", field: "category", width: 188, sort: colSort("category"), headerTooltip: "按近 90 个自然日统计本链接的整体销售角色。常规补货资格、跟卖合并结果见常规补货路径和判定说明。" },
         {
           headerName: "总库存 / 交期",
           field: "support_days",
@@ -1091,6 +1143,12 @@
         { headerName: text.asinMergeReason, field: "asin_merge_reason", width: 144, sort: colSort("asin_merge_reason"), tooltipField: "asin_merge_reason", cellClass: "ag-truncate-column", cellRenderer: renderDashCell },
         { headerName: text.margin, field: "margin_range", width: 146, sort: colSort("margin_range") }
       ],
+      // AG Grid re-sorts each fetched page locally. Keep the server's missing-data tail.
+      postSortRows: function (params) {
+        params.nodes.sort(function (a, b) {
+          return Number(a.data?.level_sort === 10) - Number(b.data?.level_sort === 10);
+        });
+      },
       onSortChanged: handleGridSortChanged
     });
   }
@@ -1152,15 +1210,14 @@
 
   function renderDecisionLink(params) {
     var row = params.data;
-    if (!row || (!row.regular_rule_version && !(row.trial_fixed_replenish_qty > 0))) return "—";
-    var route = row.regular_route;
-    var unknown = !route && window.replenishmentDecision.lacksEvidence(row.regular_detail);
-    var label = route === "B" ? "B · 历史优秀" : route === "C" ? "C · 近期稳定"
-      : row.trial_fixed_replenish_qty > 0 ? "302 · 试销" : unknown ? "缺判断依据" : "未入选";
-    var tone = route === "B" ? "rd-b" : route === "C" ? "rd-c" : "";
-    return '<button type="button" class="rd-link ' + tone + '" data-country-detail="1" data-row-key="' +
+    var info = row && window.replenishmentDecision.decision(row);
+    if (!info) return "—";
+    var label = info.label;
+    var note = window.replenishmentDecision.brief(row, info);
+    return '<button type="button" class="rd-link rd-' + app.escapeHtml(info.kind) + (note ? ' rd-explained' : '') + '" data-country-detail="1" data-row-key="' +
       app.escapeHtml(countryRowKey(row)) + '" aria-label="' + app.escapeHtml(row.msku + " " + label + "，查看补货依据") +
-      '">' + label + '<span aria-hidden="true"> ↗</span></button>';
+      '">' + app.escapeHtml(label) + '<span aria-hidden="true"> ↗</span>' +
+      (note ? '<small>' + app.escapeHtml(note) + '</small>' : '') + '</button>';
   }
 
   function showDetailPanel(decision) {
@@ -1188,7 +1245,7 @@
     elements.countryDrawer.setAttribute("aria-hidden", "false");
     elements.countryDrawerTitle.textContent = [row.msku || "-", row.store || "-", row.country || "-"].join(" / ");
     elements.countryDrawerSubtitle.textContent = (row.sku || "") + (row.level ? (" · " + row.level) : "");
-    var decision = !!(row.regular_rule_version || row.trial_fixed_replenish_qty > 0);
+    var decision = !!window.replenishmentDecision.decision(row);
     elements.decisionKicker.textContent = decision ? "商品补货明细" : "国家明细";
     elements.decisionTabs.hidden = !decision;
     elements.regularDetail.replaceChildren();
@@ -1462,13 +1519,159 @@
     render();
   }
 
+  var exportDismissTimer;
+
+  function dismissExportNotice() {
+    clearTimeout(exportDismissTimer);
+    elements.exportNotice.hidden = true;
+    var link = elements.exportDownload;
+    if (link.hasAttribute("href")) {
+      var url = link.href;
+      link.removeAttribute("href");
+      // A just-started download may still be consuming the object URL.
+      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+    }
+    elements.exportRetry.onclick = null;
+  }
+
+  function showExportNotice(status, title, detail) {
+    elements.exportNotice.dataset.state = status;
+    elements.exportNotice.hidden = false;
+    elements.exportNoticeTitle.textContent = title;
+    elements.exportNoticeDetail.textContent = detail;
+    elements.exportDownload.hidden = status !== "success";
+    elements.exportRetry.hidden = status !== "error";
+  }
+
   function exportReplenishment() {
     var params = new URLSearchParams();
-    ["snapshot_date", "level", "category", "category_period_days", "site", "store", "keyword", "moq_status", "sort_field", "sort_dir"].forEach(function (key) {
+    ["snapshot_date", "level", "category", "decision_path", "category_period_days", "site", "store", "keyword", "moq_status", "sort_field", "sort_dir"].forEach(function (key) {
       var value = state[key];
       if (value !== undefined && value !== null && value !== "" && value !== "all") params.set(key, value);
     });
-    window.location.href = "/api/replenishment/export" + (params.toString() ? ("?" + params.toString()) : "");
+    return requestReplenishmentExport(params);
+  }
+
+  function setExportButton(status, label, percent, rows) {
+    var button = elements.exportReplenishmentBtn;
+    var busy = status === "waiting" || status === "writing";
+    button.disabled = busy || status === "done";
+    button.dataset.state = status;
+    button.setAttribute("aria-busy", String(busy));
+    button.style.setProperty("--export-progress", (percent || 0) + "%");
+    var count = Number.isInteger(rows) ? " " + rows.toLocaleString("zh-CN") + " 行" : "";
+    if (elements.exportLabel.textContent === label + count) return;
+    elements.exportLabel.textContent = label;
+    if (count) {
+      var detail = document.createElement("small");
+      detail.textContent = count;
+      elements.exportLabel.appendChild(detail);
+    }
+  }
+
+  function showExportProgress(info) {
+    var rows = info.rows, total = info.total;
+    if (info.stage === "writing" && Number.isInteger(total) && total > 0 &&
+        Number.isInteger(rows) && rows >= 0 && rows < total) {
+      var percent = Math.floor(rows * 100 / total);
+      setExportButton("writing", "导出中 " + percent + "%", percent, rows);
+    } else if (info.stage === "packing" || (info.stage === "writing" && rows === total)) {
+      setExportButton("waiting", "正在打包", 0, total);
+    } else if (info.stage === "preparing") {
+      setExportButton("waiting", "正在整理分表…");
+    } else {
+      setExportButton("waiting", info.stage === "querying" ? "正在查询数据…" : "正在生成明细…");
+    }
+  }
+
+  function watchExportProgress(headers) {
+    var observer = new AbortController();
+    var timer = setTimeout(poll, 600);
+    async function poll() {
+      var info;
+      try {
+        var result = await fetch("/api/replenishment/export/progress", {
+          cache: "no-store", headers: headers, signal: observer.signal
+        });
+        if (result.ok) info = await result.json();
+      } catch (ignore) {
+        // Progress is optional. A failed poll must not interrupt the file request.
+      }
+      if (observer.signal.aborted) return;
+      showExportProgress(info || {});
+      timer = setTimeout(poll, 800);
+    }
+    return function () {
+      clearTimeout(timer);
+      observer.abort();
+    };
+  }
+
+  async function exportErrorMessage(response) {
+    var fallback = "服务器返回 " + response.status + "，请稍后重试。";
+    var type = response.headers.get("Content-Type") || "";
+    try {
+      var detail;
+      if (type.includes("json")) {
+        var data = await response.json();
+        detail = data.detail || data.message;
+        if (Array.isArray(detail)) detail = detail.map(function (item) { return item.msg; }).join("，");
+      } else if (type.includes("text/plain")) {
+        detail = await response.text();
+      }
+      if (typeof detail === "string" && detail.trim()) return detail.trim().slice(0, 180);
+    } catch (ignore) {}
+    return fallback;
+  }
+
+  async function requestReplenishmentExport(params) {
+    if (elements.exportReplenishmentBtn.disabled) return;
+    dismissExportNotice();
+    setExportButton("waiting", "正在查询数据…");
+    var controller = new AbortController();
+    var timeout = setTimeout(function () { controller.abort(); }, 300000);
+    var stopProgress;
+    var failure = "请检查网络连接后重试。";
+    try {
+      var id = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
+        return byte.toString(16).padStart(2, "0");
+      }).join("");
+      var headers = {"X-Export-Id": id};
+      stopProgress = watchExportProgress(headers);
+      var response = await fetch("/api/replenishment/export?" + params.toString(), {
+        cache: "no-store", headers: headers, signal: controller.signal
+      });
+      stopProgress();
+      if (!response.ok) {
+        failure = await exportErrorMessage(response);
+        throw new Error("Export HTTP " + response.status);
+      }
+      setExportButton("waiting", "正在接收文件…");
+      var file = await response.blob();
+      if (!file.size || !file.type.includes("spreadsheetml.sheet")) {
+        failure = "未收到有效的 Excel 文件，请重试。";
+        throw new Error("Invalid export response");
+      }
+      var disposition = response.headers.get("Content-Disposition") || "";
+      var match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      var link = elements.exportDownload;
+      link.download = match ? decodeURIComponent(match[1]) : "replenishment.xlsx";
+      link.href = URL.createObjectURL(file);
+      link.click();
+      var count = response.headers.get("X-Export-Rows");
+      setExportButton("done", "✓ 已导出", 100, /^\d+$/.test(count) ? Number(count) : null);
+      showExportNotice("success", "已发起下载", link.download);
+      exportDismissTimer = setTimeout(dismissExportNotice, 2000);
+      setTimeout(function () { setExportButton("idle", "导出明细"); }, 2000);
+    } catch (error) {
+      if (controller.signal.aborted) failure = "等待超过 5 分钟，请稍后重试或缩小筛选范围。";
+      setExportButton("failed", "导出失败，点击重试");
+      showExportNotice("error", "补货明细导出失败", failure);
+      elements.exportRetry.onclick = function () { requestReplenishmentExport(params); };
+    } finally {
+      if (stopProgress) stopProgress();
+      clearTimeout(timeout);
+    }
   }
 
   function handleGridFilterChanged(event) {
@@ -1595,7 +1798,7 @@
 
   function renderPagination(payload) {
     state.page = payload.page || 1;
-    state.page_size = normalizePageSize(payload.page_size || state.page_size);
+    state.page_size = normalizePageSize(payload.page_size ?? state.page_size);
     elements.pageSizeSelect.value = String(state.page_size);
     elements.paginationInfo.textContent = text.totalPrefix + formatNumber(payload.total || 0) + text.totalMiddle + state.page + " / " + (payload.total_pages || 1) + text.totalSuffix;
     elements.prevPageBtn.disabled = state.page <= 1;
@@ -1614,10 +1817,9 @@
   }
 
   function normalizePageSize(value) {
-    var pageSize = Number(value || 20);
-    if (pageSize <= 20) return 20;
-    if (pageSize <= 50) return 50;
-    return 100;
+    if (value === "0" || value === 0) return 0;
+    var pageSize = Number(value);
+    return [20, 50, 100, 200, 500].includes(pageSize) ? pageSize : 50;
   }
 
   function formatNumber(value, digits) {
@@ -1674,7 +1876,7 @@
     if (key === 5) return "0";
     if (key === 6) return "\u53f2";
     if (key === 7) return "\u8d77";
-    if (key >= 10 && key <= 13) return ["暂", "并", "禁", "缺"][key - 10];
+    if (key >= 10 && key <= 15) return ["缺", "并", "禁", "无", "角", "月"][key - 10];
     return "-";
   }
 })();

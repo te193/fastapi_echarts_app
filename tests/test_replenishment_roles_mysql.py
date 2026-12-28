@@ -13,9 +13,9 @@ from etl import replenishment_tracking_summary_update as summary_update
 
 DAY = date(2026, 10, 13)
 CASES = [
-    (7, 42, 20, "潜力产品"),
+    (7, 42, 20, "明星产品"),
     (14, 28, 36, "明星产品"),
-    (30, 60, 15, "瘦狗产品"),
+    (30, 60, 15, "潜力产品"),
     (90, 0, None, "问题产品"),
 ]
 
@@ -131,7 +131,7 @@ def test_summary_etl_role_ctes_accept_mixed_collations_without_running_etl(mixed
         cursor.execute(query, {"cutoff_date": DAY})
         rows = {row["seller_sku_adj"]: row for row in cursor.fetchall()}
     assert rows["sku"] == {
-        "seller_sku_adj": "sku", "role_7d": "潜力产品", "role_14d": "明星产品",
-        "role_30d": "瘦狗产品", "role_90d": "问题产品",
+        "seller_sku_adj": "sku", "role_7d": "明星产品", "role_14d": "明星产品",
+        "role_30d": "潜力产品", "role_90d": "问题产品",
     }
     assert all(rows["no-evidence"][f"role_{period}d"] is None for period in (7, 14, 30, 90))

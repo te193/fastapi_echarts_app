@@ -18,7 +18,7 @@ def workbook(audit):
     return load_workbook(BytesIO(main.build_replenishment_xlsx({
         'columns': [{'name': 'seller_sku_adj', 'label': 'MSKU'},
                     {'name': 'replenish_qty', 'label': '补货数量'}],
-        'rows': [{'seller_sku_adj': 'normal', 'replenish_qty': 100}],
+        'rows': [{'seller_sku_adj': 'normal', 'replenish_qty': 100, 'support_replenish_level_sort': 1}],
         'clearance_rows': audit, 'snapshot_date': '2026-10-13',
     })))
 
@@ -27,10 +27,10 @@ def test_nonempty_audit_is_only_five_columns_and_never_expands_the_main_sheet():
     wb = workbook([{'country_category': '欧洲站', 'seller_name_new': 'Shop',
                      'seller_sku_adj': 'blocked', 'reference_qty': 50,
                      'block_reason': '清货名单，禁止补货'}])
-    assert wb.sheetnames == ['补货计划', '清货拦截明细', '颜色与标注说明']
-    assert wb['补货计划'].max_row == 2
-    assert wb['补货计划'].max_column == 3
-    assert wb['补货计划']['B2'].value == 100
+    assert wb.sheetnames == [*main.REPLENISHMENT_SHEETS, '清货拦截明细', '颜色与标注说明']
+    assert wb['老品紧急补货'].max_row == 2
+    assert wb['老品紧急补货'].max_column == 3
+    assert wb['老品紧急补货']['B2'].value == 100
     sheet = wb['清货拦截明细']
     assert sheet.max_column == 5
     assert sheet['C2'].value == 'blocked'
@@ -41,7 +41,7 @@ def test_nonempty_audit_is_only_five_columns_and_never_expands_the_main_sheet():
 
 @pytest.mark.parametrize('rows', [[], [{'reference_qty': 0}], [{'reference_qty': -1}]])
 def test_no_positive_clearance_does_not_create_an_empty_sheet(rows):
-    assert workbook(rows).sheetnames == ['补货计划', '颜色与标注说明']
+    assert workbook(rows).sheetnames == [*main.REPLENISHMENT_SHEETS, '颜色与标注说明']
 
 
 def mock_conn(rows):
@@ -201,8 +201,8 @@ def test_old_snapshot_export_zeroes_blocked_quantities_before_capacity_and_workb
     assert [r['replenish_qty'] for r in payload['rows'][1:]] == [50, 50, 50]
     assert [r['replenish_qty'] for r in capacity_inputs[0][1]] == [0, 50, 50, 50, 0]
     wb = load_workbook(BytesIO(main.build_replenishment_xlsx(payload)))
-    assert [wb['补货计划'].cell(2, col).value for col in (3, 4, 5)] == [0, 0, 0]
-    assert '清货' in wb['补货计划'].cell(2, wb['补货计划'].max_column).value
+    assert [wb[main.FULL_DETAIL_SHEET].cell(2, col).value for col in (3, 4, 5)] == [0, 0, 0]
+    assert '清货' in wb[main.FULL_DETAIL_SHEET].cell(2, wb[main.FULL_DETAIL_SHEET].max_column).value
     if payload['clearance_rows']:
         assert wb['清货拦截明细']['D2'].value == 50
 
@@ -266,6 +266,7 @@ def test_audit_reuses_existing_candidates_and_replaces_only_one_snapshot_atomica
 def test_result_must_validate_before_exclusion_evidence_is_written(monkeypatch):
     conn, cursor = mock_conn([])
     cursor.rowcount = 0
+    cursor.fetchone.return_value = None
     events = []
     monkeypatch.setattr(update, 'build_replenishment_result_statements', lambda _: [])
     monkeypatch.setattr(update, 'refresh_replenishment_sales_spike_flags', lambda *a, **kw: 0)

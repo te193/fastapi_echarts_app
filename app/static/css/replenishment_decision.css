@@ -24,6 +24,13 @@
 .rd-link:hover { box-shadow:inset 0 0 0 1px currentColor; }
 .rd-link.rd-b { background:#edf0ff; color:#444ec8; }
 .rd-link.rd-c { background:#e2f7f1; color:#05765c; }
+.rd-link.rd-stop, .rd-link.rd-moq { color:#905013; background:#fff3e2; }
+.rd-link.rd-stock { color:#385672; background:#eaf2f9; }
+#replenishmentAgGrid [col-id="regular_route"] :is(.ag-cell-wrapper,.ag-cell-value) { min-width:0; max-width:100%; }
+.rd-link.rd-explained { min-width:0; max-width:100%; overflow:hidden; text-align:left; padding:5px 8px; }
+.rd-link.rd-explained small { display:block; overflow:hidden; text-overflow:ellipsis; margin-top:2px; font-size:11px; font-weight:500; }
+.rd-stock .rd-stat b { overflow-wrap:anywhere; }
+.rd-view .rd-hint, .rd-view .rd-result { overflow-wrap:anywhere; }
 .rd-view { font-size:13px; line-height:1.55; color:var(--rd-ink); }
 .rd-view.rd-b { --rd-accent:#474fc4; --rd-tint:#f2f4ff; }
 .rd-view.rd-stop { --rd-accent:#51657b; --rd-tint:#f4f7fa; }

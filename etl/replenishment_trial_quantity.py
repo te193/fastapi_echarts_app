@@ -89,7 +89,8 @@ def _trial_inputs(cursor, schemas, snapshot_date, biz_date, advice):
         left join {groups} g on r.asin_merge_flag=1 and g.country_category=r.country_category
                             and g.max_asin=r.max_asin
         left join `{schema}`.dashboard_replenishment_disabled_store_sync disabled
-            on disabled.seller_name_new=r.seller_name_new
+            on disabled.seller_name_new=lower(trim(r.seller_name_new))
+           and disabled.country_category=trim(r.country_category)
         where r.cur_date=%s and (r.country_category,r.seller_name_new,r.seller_sku_adj) in %s
     """, (snapshot_date, keys))
     snapshots = {_key(r["country_category"], r["seller_name_new"], r["seller_sku_adj"]): r

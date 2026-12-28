@@ -11,9 +11,9 @@ from typing import Any
 import pymysql
 from .replenishment_capacity import CAPACITY_COLUMNS, ReplenishmentCapacityService
 from .query_cache import QueryCache
-from .replenishment_trial_export import attach_trial_export_actions
+from .replenishment_trial_export import attach_trial_decisions, attach_trial_export_actions
 
-from etl.replenishment_update import SELECT_CLEARANCE_SYNC_SQL, apply_database_ini_env
+from etl.replenishment_update import SELECT_CLEARANCE_SYNC_SQL, SELECT_DISABLED_STORE_SYNC_SQL, apply_database_ini_env
 from etl.replenishment_roles import (
     ROLE_PERIODS, REVIEW_COLUMNS, country_key, expression_period, low_margin_review,
     normalize_role_period, replenishment_source_sql, role_case,
@@ -52,7 +52,22 @@ FLOW_ALL = "all"
 FLOW_ENTRY_LABEL = "\u65e0\u8bb0\u5f55"
 REPLENISHMENT_ACTIVE_LEVELS = {LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED, LEVEL_ADVANCE}
 REPLENISHMENT_PASSIVE_LEVELS = {LEVEL_SUFFICIENT, LEVEL_ZERO_SALES, '可售紧张，暂不新增补货'}
-REGULAR_LEVELS = ("未取得日销", "非承接链接", "禁补店铺", "无可承接补货店铺")
+REGULAR_LEVELS = ("数据缺失", "非承接链接", "禁补店铺", "无可承接补货店铺", "销售角色未达标", "合格月不足")
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 500
+
+
+def _page_size(value: int) -> int:
+    """Zero requests all matching SKUs, including when the filter has no matches."""
+    return 0 if value == 0 else max(10, min(MAX_PAGE_SIZE, int(value or DEFAULT_PAGE_SIZE)))
+
+
+def _sku_order(column: str, direction: str, *, regular_level_sort: str | None) -> str:
+    # Partition before LIMIT. Complete the snapshot identity for stable page boundaries.
+    tail = f"case when ({regular_level_sort}) = 10 then 1 else 0 end, " if regular_level_sort else ""
+    return f"{tail}{column} {direction}, replenish_qty desc, seller_sku_adj, country_category, seller_name_new"
+
+
 REPLENISHMENT_PASSIVE_LEVELS.update(REGULAR_LEVELS)
 REGULAR_COLUMNS = {"regular_route", "regular_reason", "regular_rule_version"}
 DECISION_COLUMNS = (
@@ -63,9 +78,9 @@ REGULAR_PATHS = {
     "路径 C · 近期稳定": "regular_route = 'C'",
     "路径 B · 历史优秀": "regular_route = 'B'",
 }
+REGULAR_SUGGESTION_PATHS = {"路径 C · 有建议": "C", "路径 B · 有建议": "B"}
 REGULAR_FILTERS = {
-    "路径 C · 有建议": "regular_route = 'C'",
-    "路径 B · 有建议": "regular_route = 'B'",
+    **{label: f"regular_route = '{path}'" for label, path in REGULAR_SUGGESTION_PATHS.items()},
     "在售建议": "sales_status = '在售中'",
     "承接停售": "sales_status = '停售中'",
     "缺销售状态": "coalesce(sales_status, '') not in ('在售中','停售中')",
@@ -75,6 +90,10 @@ REGULAR_FILTER_LABELS = {
     "承接停售": "常规停售 · 理论量",
     "缺销售状态": "常规缺销售状态",
 }
+TRIAL_SUGGESTION = "302 · 有建议"
+TRIAL_PATH = ("regular_rule_version is null and (trial_fixed_replenish_qty > 0 "
+              "or instr(replenish_block_reason, '新品') = 1)")
+PATH_FILTERS = {"B": "regular_route = 'B'", "C": "regular_route = 'C'", "302": TRIAL_PATH}
 REGULAR_POSITIVE = "regular_rule_version is not null and executable_replenish_qty > 0"
 REGULAR_COST_MISSING = "(max_cg_price is null or max_cg_transport_costs is null or executable_replenish_cost is null)"
 REGULAR_COST = f"case when executable_replenish_qty > 0 and {REGULAR_COST_MISSING} then null else executable_replenish_cost end"
@@ -379,6 +398,43 @@ def _regular_detail(raw: Any) -> dict[str, Any] | None:
     return detail
 
 
+def _snapshot_sales_role(metrics: dict) -> str:
+    """Use the stored label first, otherwise apply the same unrounded gates as role_case."""
+    tag = metrics.get("tag")
+    labels = {101: "明星产品", 102: "潜力产品", 103: "瘦狗产品", 104: "问题产品"}
+    if tag in labels:
+        return labels[tag]
+    daily, margin = metrics.get("natural_daily"), metrics.get("margin")
+    if daily == 0:
+        return "问题产品"
+    if daily is None or daily < 0 or margin is None:
+        return "待核"
+    if daily >= 1:
+        if margin >= (0.20 if daily > 5 else 0.25):
+            return "明星产品"
+        return "潜力产品" if margin >= 0.15 else "瘦狗产品"
+    return "瘦狗产品" if margin >= 0.15 else "问题产品"
+
+
+def _route_sales_roles(route: str, detail: dict | None) -> str:
+    if route not in ("B", "C"):
+        return ""
+    if not detail:
+        return "缺少路径快照，待核"
+    scope = {True: "跟卖组", False: "本链接"}.get(detail.get("merged"), "补货判定")
+    periods = detail.get("periods", {})
+
+    def period(days):
+        return f"近{days}天 {_snapshot_sales_role(periods.get(str(days), {}))}"
+
+    if route == "B":
+        return f"{scope} · {period(180)}\n{period(365)}"
+    months = [f"{m['month']} {_snapshot_sales_role(m)}" for m in detail.get("recent_months", [])]
+    if len(months) != 3:
+        months.append("月度记录不全，待核")
+    return f"{scope} · {period(90)}\n" + "  /  ".join(months)
+
+
 def _decision_stock(row, detail):
     """Use the ETL inventory, not the sum of visible (possibly filtered) links."""
     if detail and detail.get("decision_stock_qty") is not None:
@@ -515,25 +571,14 @@ class ReplenishmentDataService:
             **timeouts,
         )
 
-    def get_non_replenishment_stores(self) -> set[str]:
-        store_column = "\u5e97\u94fa\u540d"
-        replenish_column = "\u662f\u5426\u8865\u8d27"
+    def get_non_replenishment_stores(self) -> set[tuple[str, str]]:
         with self.connect_source() as conn, conn.cursor() as cursor:
-            cursor.execute(
-                f"""
-                select distinct `{store_column}` as store_name
-                from opt_db.store_brand_relation
-                where trim(coalesce(`{replenish_column}`, '')) = %s
-                  and trim(coalesce(`{store_column}`, '')) <> ''
-                """,
-                ("\u5426",),
-            )
-            rows = cursor.fetchall()
-        return {
-            str(row.get("store_name") or "").strip().casefold()
-            for row in rows
-            if str(row.get("store_name") or "").strip()
-        }
+            cursor.execute(SELECT_DISABLED_STORE_SYNC_SQL)
+            return {
+                (row["seller_name_new"].strip().casefold(), row["country_category"].strip())
+                for row in cursor.fetchall()
+                if (row.get("seller_name_new") or "").strip() and (row.get("country_category") or "").strip()
+            }
 
     def get_payload(
         self,
@@ -548,8 +593,11 @@ class ReplenishmentDataService:
         sort_field: str = "",
         sort_dir: str = "",
         page: int = 1,
-        page_size: int = 20,
+        page_size: int = DEFAULT_PAGE_SIZE,
+        decision_path: str = "all",
     ) -> dict[str, Any]:
+        page_size = _page_size(page_size)
+        page = max(1, int(page or 1)) if page_size else 1
         safe_category_period_days = self._normalize_product_category_period_days(category_period_days)
         period_metrics = self._product_category_metric_sql(safe_category_period_days)
         with self.connect() as conn:
@@ -570,6 +618,8 @@ class ReplenishmentDataService:
                 category_expr=period_metrics["category_expr"],
                 moq_status=moq_status,
                 regular_fields=regular,
+                decision_path=decision_path,
+                has_trial="trial_fixed_replenish_qty" in regular_columns,
             )
             if "regular_detail" in regular_columns:
                 params["regular_detail_available"] = True
@@ -586,23 +636,32 @@ class ReplenishmentDataService:
                 store,
                 keyword,
                 period_metrics["category_expr"],
+                regular_fields=regular,
             ))
             self._attach_level_flow_summary(level_summary, flow_summary)
+
+            def load_items():
+                return self._items(conn, filters, params, sort_field, sort_dir, page, page_size, period_metrics)
+
+            # Do not retain a full snapshot in the page cache for every combination of filters.
             items, total = self._cached(("items", scope, sort_field, sort_dir, page, page_size),
-                lambda: self._items(conn, filters, params, sort_field, sort_dir, page, page_size, period_metrics))
+                                        load_items) if page_size else load_items()
             capacity_demand = self._cached(("demand", revision, selected_date),
                 lambda: self._capacity_demand_items(conn, selected_date)) if items else []
             meta = self._cached(("meta", revision), lambda: self._meta(conn))
             if regular:
                 extra = [{"key": key, "label": REGULAR_FILTER_LABELS.get(key, key), "regular_only": True}
                          for key in (*REGULAR_LEVELS, *REGULAR_PATHS, *REGULAR_FILTERS)]
+                if params.get("has_trial"):
+                    extra.append({"key": TRIAL_SUGGESTION, "label": "302 新品试销 · 有建议", "regular_only": True})
                 meta = {**meta, "levels": [*meta["levels"], *extra]}
 
+        if regular:
+            self._attach_trial_decisions(items, selected_date)
         self._attach_product_tags(items, "sku")
         capacity_service = getattr(self, "_capacity_service", None) or ReplenishmentCapacityService(self._connect_capacity_source)
         capacity_service.enrich(items, selected_date, demand_rows=capacity_demand)
-        safe_page_size = max(10, min(100, int(page_size or 20)))
-        total_pages = max(1, math.ceil(total / safe_page_size))
+        total_pages = max(1, math.ceil(total / page_size)) if page_size else 1
         safe_page = min(max(1, int(page or 1)), total_pages)
         return {
             "snapshot_date": format_day(selected_date),
@@ -612,12 +671,15 @@ class ReplenishmentDataService:
             "items": items,
             "total": total,
             "page": safe_page,
-            "page_size": safe_page_size,
+            "page_size": page_size,
             "total_pages": total_pages,
             "selected_level": level,
             "category_period_days": safe_category_period_days,
             "flow_dates": flow_summary.get("dates", {}),
         }
+
+    def _attach_trial_decisions(self, items, selected_date):
+        attach_trial_decisions(items, selected_date, self.connect_source, self._cached)
 
     def get_level_flow(
         self,
@@ -650,6 +712,7 @@ class ReplenishmentDataService:
                 period_metrics["category_expr"],
                 level,
                 flow_type,
+                regular_fields=REGULAR_COLUMNS.issubset(self._regular_snapshot_columns(conn, selected_date)),
             )
         return self._build_level_flow_payload(
             rows,
@@ -698,6 +761,7 @@ class ReplenishmentDataService:
         moq_status: str = "all",
         sort_field: str = "",
         sort_dir: str = "",
+        decision_path: str = "all",
     ) -> dict[str, Any]:
         with self.connect() as conn:
             selected_date = parse_day(snapshot_date) or self._latest_date(conn)
@@ -705,7 +769,12 @@ class ReplenishmentDataService:
                 return {"columns": [], "rows": [], "snapshot_date": None}
             safe_category_period_days = self._normalize_product_category_period_days(category_period_days)
             period_metrics = self._product_category_metric_sql(safe_category_period_days)
-            columns = self._export_columns(conn)
+            columns = [
+                {**col, "label": f"本链接销售角色（近{safe_category_period_days}天）"}
+                if col["name"] == "abcd_category" else col
+                for col in self._export_columns(conn)
+            ]
+            column_names = {col["name"] for col in columns}
             filters, params = self._build_where(
                 selected_date,
                 level,
@@ -715,16 +784,20 @@ class ReplenishmentDataService:
                 keyword,
                 category_expr=period_metrics["category_expr"],
                 moq_status=moq_status,
-                regular_fields=REGULAR_COLUMNS.issubset(col["name"] for col in columns),
+                regular_fields=REGULAR_COLUMNS.issubset(column_names),
+                decision_path=decision_path,
+                has_trial="trial_fixed_replenish_qty" in column_names,
             )
             selected_columns = list(
                 dict.fromkeys(
                     [col["name"] for col in columns]
                     + list(REPLENISHMENT_EXPORT_HIDDEN_HIGHLIGHT_COLUMNS)
                     + ["role_daily_sales", "role_margin_rate", "cur_date", "country_category", "seller_name_new", "seller_sku_adj", "abcd_category"]
-                    + ["executable_replenish_qty"]
+                    + ["executable_replenish_qty", "calculated_replenish_qty"]
                 )
             )
+            if REGULAR_COLUMNS.issubset(column_names) and "regular_detail" in self._regular_snapshot_columns(conn, selected_date):
+                selected_columns.append("regular_detail")
             rows = self._export_items(
                 conn,
                 filters,
@@ -734,6 +807,13 @@ class ReplenishmentDataService:
                 selected_columns,
                 period_metrics=period_metrics,
             )
+            for row in rows:
+                # The detail query can show pre-MOQ demand. Keep it as evidence, never as an order.
+                if row.get("moq_status") == format_moq_status("below_minimum"):
+                    row.update(replenish_qty=0, replenish_box_qty=0, replenish_cost=0)
+                trace = row.pop("regular_detail", None)
+                if row.get("regular_route") in ("B", "C"):
+                    row["route_sales_roles"] = _route_sales_roles(row["regular_route"], _regular_detail(trace))
             self._attach_follow_origin_inactivity(conn, rows, selected_date)
             self._attach_low_margin_reviews(conn, rows, safe_category_period_days)
             columns.extend(dict(column) for column in REVIEW_COLUMNS)
@@ -769,6 +849,8 @@ class ReplenishmentDataService:
             columns.extend(dict(column) for column in CAPACITY_COLUMNS)
             if not any(row.get("regular_rule_version") for row in rows):
                 columns = [col for col in columns if col["name"] not in REGULAR_COLUMNS]
+            else:
+                columns.append({"name": "route_sales_roles", "label": "路径销售角色"})
             return {"columns": columns, "rows": rows, "snapshot_date": format_day(selected_date),
                     "clearance_rows": clearance_rows}
 
@@ -1221,17 +1303,29 @@ class ReplenishmentDataService:
         category_expr: str | None = None,
         moq_status: str = "all",
         regular_fields: bool = False,
+        decision_path: str = "all",
+        has_trial: bool = False,
     ) -> tuple[str, dict[str, Any]]:
-        clauses = ["cur_date = %(snapshot_date)s"]
+        clauses = ["cur_date = %(snapshot_date)s", "trim(seller_sku_adj) not in ('', '-')"]
         params: dict[str, Any] = self._with_display_level_params({"snapshot_date": snapshot_date})
         if regular_fields:
             params["regular_fields"] = True
-        if regular_fields and level in REGULAR_FILTERS:
+            if has_trial:
+                params["has_trial"] = True
+        if decision_path in PATH_FILTERS:
+            supported = regular_fields and (decision_path != "302" or has_trial)
+            clauses.append(f"({PATH_FILTERS[decision_path]})" if supported else "1=0")
+        if level == TRIAL_SUGGESTION:
+            clauses.append(f"({TRIAL_PATH}) and executable_replenish_qty > 0" if regular_fields and has_trial else "1=0")
+        elif regular_fields and level in REGULAR_FILTERS:
             clauses.append(f"{REGULAR_POSITIVE} and {REGULAR_FILTERS[level]}")
         elif regular_fields and level in REGULAR_PATHS:
             clauses.append(f"regular_rule_version is not null and {REGULAR_PATHS[level]}")
+        elif regular_fields and level == "未取得日销":
+            # Keep previously bookmarked links usable without offering a mixed tab.
+            clauses.append("support_replenish_level_sort in (10, 14, 15)")
         elif level and level != "all":
-            clauses.append(f"{self._display_level_expr()} = %(level)s")
+            clauses.append(f"{self._snapshot_levels(regular_fields)[0]} = %(level)s")
             params["level"] = level
         if category and category != "all" and category_expr:
             clauses.append(f"coalesce({category_expr}, '未分类') = %(category)s")
@@ -1278,6 +1372,8 @@ class ReplenishmentDataService:
         splits = []
         if regular:
             groups = {"total": REGULAR_POSITIVE}
+            if params.get("has_trial"):
+                groups["trial"] = f"({TRIAL_PATH}) and executable_replenish_qty > 0"
             groups.update({str(i): f"{REGULAR_POSITIVE} and {condition}"
                            for i, condition in enumerate(REGULAR_FILTERS.values())})
             for i, eligible in groups.items():
@@ -1335,9 +1431,11 @@ class ReplenishmentDataService:
             "detail_row_count": to_int(row.get("detail_row_count")),
             "calc_msku_count": to_int(row.get("calc_msku_count")),
             "regular_total": subtotal("reg_total") if regular else None,
+            "trial_total": subtotal("reg_trial") if params.get("has_trial") else None,
             "other_total": subtotal("other") if regular else None,
             "regular_suggestions": [
-                {"filter": label, "label": REGULAR_FILTER_LABELS.get(label, label), **subtotal(f"reg_{i}")}
+                {"filter": label, "label": REGULAR_FILTER_LABELS.get(label, label),
+                 "path": REGULAR_SUGGESTION_PATHS.get(label), **subtotal(f"reg_{i}")}
                 for i, label in enumerate(REGULAR_FILTERS)
             ] if regular else [],
             "replenish_qty": round(to_float(row.get("replenish_qty")), 2),
@@ -1355,19 +1453,26 @@ class ReplenishmentDataService:
         }
 
     def _level_summary(self, conn, filters: str, params: dict[str, Any], category_expr: str) -> list[dict[str, Any]]:
-        display_level_expr = self._display_level_expr()
-        display_level_sort_expr = self._display_level_sort_expr()
         regular = params.get("regular_fields", False)
+        display_level_expr, display_level_sort_expr = self._snapshot_levels(regular)
         amounts = self._snapshot_amounts(regular)
         calc_pool_condition = self._calc_pool_condition(regular_fields=regular)
         missing = f"sum(case when {REGULAR_POSITIVE} and {REGULAR_COST_MISSING} then 1 else 0 end)" if regular else "0"
         query_params = self._with_display_level_params(params)
+        paths = {key: predicate for key, predicate in PATH_FILTERS.items()
+                 if regular and (key != "302" or params.get("has_trial"))}
+        path_counts = "".join(
+            f"sum(case when {predicate} then 1 else 0 end) as path_{key}_count, "
+            f"sum(case when ({predicate}) and executable_replenish_qty > 0 then 1 else 0 end) as path_{key}_positive, "
+            for key, predicate in paths.items()
+        )
         with conn.cursor() as cursor:
             cursor.execute(
                 f"""
                 select
                     {display_level_sort_expr} as display_level_sort,
                     {display_level_expr} as display_level,
+                    {path_counts}
                     count(*) as sku_count,
                     count(*) as all_msku_count,
                     count(*) as detail_row_count,
@@ -1379,39 +1484,11 @@ class ReplenishmentDataService:
                 from {self._role_source(params)} role_rows
                 where {filters}
                 group by display_level_sort, display_level
-                order by display_level_sort
+                order by case when display_level_sort = 10 then 1 else 0 end, display_level_sort
                 """,
                 query_params,
             )
             rows = cursor.fetchall()
-            cursor.execute(
-                f"""
-                select
-                    support_replenish_level_sort,
-                    coalesce(abcd_category, '未分类') as abcd_category,
-                    count(*) as sku_count
-                from {self._role_source(params)} role_rows
-                where {filters}
-                group by support_replenish_level_sort, coalesce(abcd_category, '未分类')
-                order by support_replenish_level_sort, sku_count desc, abcd_category
-                """,
-                params,
-            )
-            mix_rows = cursor.fetchall()
-            cursor.execute(
-                f"""
-                select
-                    support_replenish_level_sort,
-                    coalesce({category_expr}, '未分类') as abcd_category,
-                    count(*) as sku_count
-                from {self._role_source(params)} role_rows
-                where {filters}
-                group by support_replenish_level_sort, coalesce({category_expr}, '未分类')
-                order by support_replenish_level_sort, sku_count desc, abcd_category
-                """,
-                params,
-            )
-            mix_rows = cursor.fetchall()
             cursor.execute(
                 f"""
                 select
@@ -1448,6 +1525,8 @@ class ReplenishmentDataService:
                 "missing_cost_count": to_int(row.get("missing_cost_count")),
                 "avg_support_days": round(to_float(row.get("avg_support_days")), 2),
                 "category_mix": category_mix.get(to_int(row.get("display_level_sort")), []),
+                "path_mix": [{"path": key, "count": to_int(row.get(f"path_{key}_count")),
+                              "positive": to_int(row.get(f"path_{key}_positive"))} for key in paths],
             }
             for row in rows
         ]
@@ -1474,6 +1553,7 @@ class ReplenishmentDataService:
         store: str,
         keyword: str,
         category_expr: str,
+        regular_fields: bool = False,
     ) -> dict[str, Any]:
         prev_date = self._previous_date(conn, selected_date)
         if not prev_date:
@@ -1489,6 +1569,7 @@ class ReplenishmentDataService:
             category_expr,
             FLOW_ALL,
             FLOW_ALL,
+            regular_fields=regular_fields,
         )
         payload = self._build_level_flow_payload(
             rows,
@@ -1534,7 +1615,8 @@ class ReplenishmentDataService:
             cursor.execute(f"""select r.country_category, r.seller_name_new, r.seller_sku_adj,
                 r.max_sku, {quantity} as replenish_qty
                 from dashboard_pur_plan_replenish_data r
-                where r.cur_date=%(snapshot_date)s and ({quantity})>0""", params)
+                where r.cur_date=%(snapshot_date)s and trim(r.seller_sku_adj) not in ('', '-')
+                and ({quantity})>0""", params)
             return cursor.fetchall()
 
     def _history_recovery_display_condition(self, alias: str = "") -> str:
@@ -1550,6 +1632,23 @@ class ReplenishmentDataService:
     def _followed_block_display_condition(self, alias: str = "") -> str:
         prefix = f"{alias}." if alias else ""
         return f"coalesce({prefix}replenish_block_reason, '') = %(level_followed_block)s"
+
+    def _snapshot_levels(self, regular_fields: bool, alias: str = "") -> tuple[str, str]:
+        """Split pre-migration level 10 using the dated ETL reasons, never today's role filter."""
+        name, rank = self._display_level_expr(alias), self._display_level_sort_expr(alias)
+        if not regular_fields:
+            return name, rank
+        p = f"{alias}." if alias else ""
+        legacy = (f"{p}support_replenish_level_sort = 10 and {p}support_replenish_level = '未取得日销' "
+                  f"and {p}regular_rule_version is not null")
+        failed = f"{p}regular_route is null and instr({p}regular_reason, '角色未达标') > 0"
+        months = f"{p}regular_route in ('B','C') and instr({p}regular_reason, '个合格月') > 0"
+        return (
+            f"case when {legacy} then case when {failed} then '销售角色未达标' "
+            f"when {months} then '合格月不足' else '数据缺失' end else {name} end",
+            f"case when {legacy} then case when {failed} then 14 "
+            f"when {months} then 15 else 10 end else {rank} end",
+        )
 
     def _display_level_expr(self, alias: str = "") -> str:
         prefix = f"{alias}." if alias else ""
@@ -1669,7 +1768,7 @@ class ReplenishmentDataService:
     def _snapshot_amounts(self, regular_fields: bool, *, detail: bool = False) -> dict[str, str]:
         """Regular suggestions use the saved executable amounts, even below MOQ.
 
-        Legacy and 302 rows keep their existing detail and export treatment.
+        Legacy and 302 rows retain pre-MOQ demand in the detail query.
         """
         amounts = {
             "replenish_qty": self._detail_replenish_qty_expr(),
@@ -1755,15 +1854,14 @@ class ReplenishmentDataService:
         category_expr: str,
         level: str,
         flow_type: str,
+        regular_fields: bool = False,
     ) -> list[dict[str, Any]]:
         filters, params = self._level_flow_filters(selected_date, prev_date, category, site, store, keyword)
         params["role_period_days"] = expression_period(category_expr)
         prev_category_expr = self._qualify_product_category_expr(category_expr, "p")
         cur_category_expr = self._qualify_product_category_expr(category_expr, "c")
-        prev_level_expr = self._display_level_expr("p")
-        prev_level_sort_expr = self._display_level_sort_expr("p")
-        cur_level_expr = self._display_level_expr("c")
-        cur_level_sort_expr = self._display_level_sort_expr("c")
+        prev_level_expr, prev_level_sort_expr = self._snapshot_levels(regular_fields, "p")
+        cur_level_expr, cur_level_sort_expr = self._snapshot_levels(regular_fields, "c")
         query_params = self._with_display_level_params(params)
         # Narrow, separately materialized dates prevent MySQL from nesting a
         # full role-aggregate scan inside every current/previous row lookup.
@@ -1776,6 +1874,8 @@ class ReplenishmentDataService:
             available_total, stock_up_num, local_quantity, sc_quantity_purchase_plan,
             daily_avg_sales, final_sales_30d, abcd_category,
             role_daily_sales_{period}d, role_margin_rate_{period}d"""
+        if regular_fields:
+            flow_columns += ", regular_rule_version, regular_route, regular_reason"
         current_source = replenishment_source_sql(period, ("snapshot_date",))
         previous_source = replenishment_source_sql(period, ("prev_date",))
         with conn.cursor() as cursor:
@@ -1783,10 +1883,10 @@ class ReplenishmentDataService:
                 f"""
                 with flow_current as (
                     select {flow_columns} from {current_source} scoped
-                    where cur_date = %(snapshot_date)s
+                    where cur_date = %(snapshot_date)s and trim(seller_sku_adj) not in ('', '-')
                 ), flow_previous as (
                     select {flow_columns} from {previous_source} scoped
-                    where cur_date = %(prev_date)s
+                    where cur_date = %(prev_date)s and trim(seller_sku_adj) not in ('', '-')
                 )
                 select *
                 from (
@@ -2203,8 +2303,7 @@ class ReplenishmentDataService:
         regular_projection += "".join(f" r.{name}," for name in DECISION_COLUMNS
                                       if name in params.get("decision_columns", ()))
         amounts = self._snapshot_amounts(regular_fields, detail=True)
-        display_level_expr = self._display_level_expr()
-        display_level_sort_expr = self._display_level_sort_expr()
+        display_level_expr, display_level_sort_expr = self._snapshot_levels(regular_fields)
         display_replenish_qty_expr = amounts["replenish_qty"]
         calculated_replenish_qty_expr = self._calculated_replenish_qty_expr()
         display_replenish_box_qty_expr = amounts["replenish_box_qty"]
@@ -2215,7 +2314,7 @@ class ReplenishmentDataService:
         if regular_fields:
             # A missing role or eligible month is not necessarily sufficient inventory.
             display_block_reason_expr = (
-                "case when r.regular_rule_version is not null then r.replenish_block_reason "
+                "case when r.regular_rule_version is not null or r.replenish_block_reason is not null then r.replenish_block_reason "
                 f"else {display_block_reason_expr} end"
             )
             display_asin_merge_reason_expr = (
@@ -2261,14 +2360,16 @@ class ReplenishmentDataService:
         }
         sort_column = sort_map.get(sort_field or "", "support_replenish_level_sort")
         direction = "desc" if str(sort_dir or "").lower() == "desc" else "asc"
-        safe_page_size = max(10, min(100, int(page_size or 20)))
-        safe_page = max(1, int(page or 1))
-        offset = (safe_page - 1) * safe_page_size
+        order_by = _sku_order(sort_column, direction,
+                              regular_level_sort=display_level_sort_expr if regular_fields else None)
+        safe_page_size = _page_size(page_size)
         query_params = self._with_display_level_params(params)
-        query_params.update({"limit": safe_page_size, "offset": offset})
         with conn.cursor() as cursor:
             cursor.execute(f"select count(*) as total from {source} role_rows where {filters}", params)
             total = to_int((cursor.fetchone() or {}).get("total"))
+            limit = safe_page_size or total
+            safe_page = max(1, min(int(page or 1), math.ceil(total / limit))) if limit else 1
+            query_params.update({"limit": limit, "offset": (safe_page - 1) * limit})
             cursor.execute(
                 f"""
                 select
@@ -2323,7 +2424,7 @@ class ReplenishmentDataService:
                     {period_metrics["margin_range_expr"]} as gp_margin_range
                 from {source} r
                 where {filters}
-                order by {sort_column} {direction}, replenish_qty desc, seller_sku_adj
+                order by {order_by}
                 limit %(limit)s offset %(offset)s
                 """,
                 query_params,
@@ -2381,8 +2482,13 @@ class ReplenishmentDataService:
         direction = "desc" if str(sort_dir or "").lower() == "desc" else "asc"
         export_columns = columns or [col["name"] for col in self._export_columns(conn)]
         amounts = self._snapshot_amounts("regular_rule_version" in export_columns, detail=True)
+        display_level, display_sort = self._snapshot_levels(params.get("regular_fields", False))
+        order_by = _sku_order(sort_column, direction,
+                              regular_level_sort=display_sort if params.get("regular_fields") else None)
+        display_columns = {**amounts, "support_replenish_level": display_level,
+                           "support_replenish_level_sort": display_sort}
         select_columns = ",\n                    ".join(
-            self._export_select_expression(column, period_metrics, amounts) for column in export_columns
+            self._export_select_expression(column, period_metrics, display_columns) for column in export_columns
         )
         with conn.cursor() as cursor:
             cursor.execute(
@@ -2391,7 +2497,7 @@ class ReplenishmentDataService:
                     {select_columns}
                 from {self._role_source(params, int(period_metrics['period_days']))} role_rows
                 where {filters}
-                order by {sort_column} {direction}, replenish_qty desc, seller_sku_adj
+                order by {order_by}
                 """,
                 params,
             )
@@ -2410,6 +2516,8 @@ class ReplenishmentDataService:
     def _export_select_expression(
         self, column: str, period_metrics: dict[str, str], amounts: dict[str, str] | None = None,
     ) -> str:
+        if column == "regular_detail":
+            return "case when regular_route in ('B', 'C') then regular_detail end as regular_detail"
         if column == "role_daily_sales":
             return f"{period_metrics['daily_sales_expr']} as role_daily_sales"
         if column == "role_margin_rate":
@@ -2489,7 +2597,12 @@ class ReplenishmentDataService:
             return
         params: dict[str, Any] = {}
         predicates: list[str] = []
-        for index, row in enumerate(rows):
+        # A whole dated aggregation is cheaper than thousands of OR predicates.
+        full_date = len(rows) > MAX_PAGE_SIZE
+        if full_date:
+            params["snapshot_date"] = rows[0]["cur_date"]
+            predicates.append("snapshot_date = %(snapshot_date)s")
+        for index, row in enumerate(() if full_date else rows):
             params[f"snapshot_date_{index}"] = row.get("cur_date")
             params[f"country_category_{index}"] = row.get("country_category")
             params[f"seller_name_new_{index}"] = row.get("seller_name_new")
@@ -2772,8 +2885,8 @@ class ReplenishmentDataService:
             "level_summary": [],
             "items": [],
             "total": 0,
-            "page": max(1, int(page or 1)),
-            "page_size": max(10, min(100, int(page_size or 20))),
+            "page": 1,
+            "page_size": _page_size(page_size),
             "total_pages": 1,
             "selected_level": "all",
         }

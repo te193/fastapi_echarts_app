@@ -68,8 +68,8 @@ def test_only_current_advice_and_new_inventory_gap_can_replenish(local_store, mo
         cursor.execute(f"""create temporary table {links} (
             country_category varchar(40), max_asin varchar(40), seller_name_new varchar(40), seller_sku_adj varchar(40))""")
         cursor.execute(f"insert into {groups} values ('欧洲站','merged',250)")
-        cursor.execute("create temporary table dashboard_replenishment_disabled_store_sync (seller_name_new varchar(40))")
-        cursor.execute("insert into dashboard_replenishment_disabled_store_sync values ('disabled')")
+        cursor.execute("create temporary table dashboard_replenishment_disabled_store_sync (seller_name_new varchar(40), country_category varchar(64))")
+        cursor.execute("insert into dashboard_replenishment_disabled_store_sync values ('disabled','欧洲站'), ('first','北美站')")
         # Old computed quantity must neither block a genuine gap nor manufacture one.
         for sku, stage, qty, old_qty, stock in [
             ("first", 1, 100, 0, 100), ("second", 2, 200, 60, 2), ("third", 3, None, 150, 1),
