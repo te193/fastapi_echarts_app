@@ -109,7 +109,7 @@ def evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(cp, "_source_proof", lambda *args: {"stock": "unchanged"})
     monkeypatch.setattr(cp, "_check_raw_product", lambda *args: True)
     monkeypatch.setattr(cp, "_check_product_facts", lambda *args: True)
-    monkeypatch.setattr(cp, "_publication", lambda *args: {"batch_id": "published"})
+    monkeypatch.setattr(cp, "_publication", lambda *args: {"batch_id": "published", "result_rows": 137})
     check = cp.Checkpoints(tmp_path, (), NOW.date())
     check.parent = {
         "steps": [{"key": key, "status": "success"} for key in ("dashboard", "replenishment")],
@@ -145,6 +145,7 @@ def test_recovery_rechecks_preflight_reuses_published_steps_and_deduplicates_not
     assert report["status"] == "success" and notices == [("success", "all")]
     assert [s["status"] for s in report["steps"]][1:3] == ["reused", "reused"]
     assert report["notifications"][0]["state"] == "inherited"
+    assert report["checkpoint"]["result_rows"] == 137
 
 
 def test_preview_cannot_truncate_a_simultaneous_run(tmp_path):

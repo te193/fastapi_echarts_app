@@ -57,8 +57,8 @@ def _seed(q, spec):
                 daily.CREATE_INVENTORY_SQL, daily.CREATE_LISTING_PRICE_SQL):
         q.execute(render_sql(sql, build_schema_config()))
     q.execute("""create table dashboard_replenishment_publication (
-        snapshot_date date, batch_id char(32), run_stamp varchar(32))""")
-    q.execute("insert into dashboard_replenishment_publication values(%s, %s, %s)", (DAY, "a"*32, STAMP))
+        snapshot_date date, batch_id char(32), run_stamp varchar(32), result_rows bigint unsigned)""")
+    q.execute("insert into dashboard_replenishment_publication values(%s, %s, %s, 10039)", (DAY, "a"*32, STAMP))
     q.execute("""create table dashboard_product_consumer_partition (
         consumer_key varchar(50), dt_date date, revision int)""")
     q.execute("insert into dashboard_product_consumer_partition values('product_performance_daily','2026-12-27',1)")
@@ -113,6 +113,7 @@ def test_only_verified_data_can_resume(warehouse, tmp_path, monkeypatch, capsys)
     log.write_text(capsys.readouterr().out, encoding="utf8")
     check.capture("dashboard", log, STAMP)
     check.capture("replenishment", log, STAMP)
+    assert check.state["result_rows"] == 10039
     parent = {"checkpoint": json.loads(json.dumps(check.state)),
               "steps": [{"key": key, "status": "success"} for key in ("dashboard", "replenishment")]}
 

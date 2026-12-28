@@ -171,7 +171,7 @@ def _check_product_facts(target, schemas, params):
 
 def _publication(conn, schemas, day):
     with conn.cursor() as q:
-        q.execute(f"""select batch_id, run_stamp from {schemas.target_schema}.dashboard_replenishment_publication
+        q.execute(f"""select batch_id, run_stamp, result_rows from {schemas.target_schema}.dashboard_replenishment_publication
                        where snapshot_date=%s""", (day,))
         return q.fetchone()
 
@@ -209,7 +209,7 @@ class Checkpoints:
             with connect_target() as target:
                 row = _publication(target, self.schemas, self.params["snapshot_date"])
                 if row and row["run_stamp"] == stamp:
-                    self.state["publication"] = row["batch_id"]
+                    self.state.update(publication=row["batch_id"], result_rows=row["result_rows"])
 
     def validate(self, emit):
         if self.full_load:
@@ -258,7 +258,7 @@ class Checkpoints:
             self.state.update(local=old["local"], inputs=old["inputs"], shared_run=old["shared_run"])
             accepted.add("dashboard")
             if publication and publication["batch_id"] == old["publication"]:
-                self.state["publication"] = publication["batch_id"]
+                self.state.update(publication=publication["batch_id"], result_rows=publication["result_rows"])
                 accepted.add("replenishment")
             return accepted
         finally:

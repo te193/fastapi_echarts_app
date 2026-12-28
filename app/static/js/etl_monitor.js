@@ -52,7 +52,7 @@
   }
   function describe(step) {
     if (step.blocked_by?.length) return "等待 " + step.blocked_by.join("、");
-    if (step.status === "reused") return "已核验原批次";
+    if (step.status === "reused" && !step.progress) return "已核验原批次";
     const progress = step.progress;
     if (!progress || (step.key === "source_preflight" && step.status !== "running")) return step.attempts > 1 ? "共检查 " + step.attempts + " 次" : "";
     const rows = progress.rows == null ? "" : " · " + number(progress.rows) + " 行";
@@ -95,7 +95,7 @@
     byId("runNotifications").innerHTML = run.notifications.map(n => {
       const text = {success: "完成通知", failed: "失败提醒", waiting: "等待上游"}[n.status];
       const tone = {sent: "success", sending: "running", failed: "failed"}[n.state] || "skipped";
-      return '<div class="etl-notice"><span>' + escape(n.stage + " · " + text) + '</span>' + badge(tone, notices[n.state]) + '</div>';
+      return '<div class="etl-notice"><span>' + escape(n.stage + " · " + text + (n.manual ? "（手动）" : "")) + '</span>' + badge(tone, notices[n.state]) + '</div>';
     }).join("") || '<p class="etl-hint">本批暂无通知记录。</p>';
   }
   function showHistory(data) {

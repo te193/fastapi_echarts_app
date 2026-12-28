@@ -30,10 +30,10 @@ UNITS = {
     "disabled_store_sync": "区域禁补", "clearance_list_sync": "清货名单",
     "listing_basic_sync": "Listing 基础信息", "order_profit_source_sync": "订单利润",
     "supplier_moq_sync": "最小起订量", "salable_days_stat": "可售天数",
-    "replenishment_business_result": "补货结果", "country_metrics": "国家表现",
+    "country_metrics": "国家表现",
     "regular_replenishment": "常规补货", "trial_fixed_replenishment": "新品试销",
     "limit_price_snapshot": "定价快照", "sales_spike_refresh": "销量异常检查",
-    "replenishment_result": "补货结果", "moq_gating": "起订量检查",
+    "moq_gating": "起订量检查",
 }
 EVENTS = {
     "preflight_attempt": "正在预检", "preflight_wait": "等待 15 分钟后重试",
@@ -159,15 +159,53 @@ def _progress(data):
                 total=number(data.get("total")))
 
 
-def _notifications(records):
+def _published_rows(folder, stamp, day, checkpoint):
+    """Keep the count tied to this run, even if that day has since been republished."""
+    batch = checkpoint.get("publication")
+    if batch is not None and not (isinstance(batch, str) and re.fullmatch("[0-9a-f]{32}", batch)):
+        return None
+    if batch and "result_rows" in checkpoint:
+        rows = checkpoint["result_rows"]
+        return rows if type(rows) is int and number(rows) is not None else None
+
+    # Older summaries didn't store the count. Match the checked detail to its commit,
+    # never to the aggregate affected_rows of the INSERT and DELETE statements.
+    if not day:
+        return None
+    text = _file(folder / f"etl_replenishment_run_{stamp}.log")
+    results = list(re.finditer(
+        r"^\[success\] replenishment_business_result: snapshot_date=(\d{4}-\d\d-\d\d) rows=(\d{1,12})\r?$",
+        text, re.M))
+    if len(results) != 1 or results[0][1] != day:
+        return None
+    commits = list(re.finditer(
+        r"^\[success\] replenishment_published: snapshot_date=(\d{4}-\d\d-\d\d) batch_id=([a-f0-9]{32})\r?$",
+        text, re.M))
+    if batch or commits:
+        if len(commits) != 1 or commits[0].start() < results[0].end() or commits[0][1] != day:
+            return None
+        if batch and commits[0][2] != batch:
+            return None
+    return int(results[0][2])
+
+
+def _notifications(records, manual):
     result = []
     for row in records if isinstance(records, list) else ():
         if not isinstance(row, dict):
             continue
         if (row.get("stage") in (*JOBS, "all") and row.get("status") in ("success", "waiting", "failed")
                 and isinstance(row.get("state"), str) and row.get("state") in NOTICE):
-            result.append(dict(stage=JOBS[row["stage"]].label if row["stage"] in JOBS else "全部任务",
-                               status=row["status"], state="unknown" if row.get("delivery") == "unknown" else row["state"]))
+            item = dict(stage=JOBS[row["stage"]].label if row["stage"] in JOBS else "全部任务",
+                        status=row["status"], state="unknown" if row.get("delivery") == "unknown" else row["state"])
+            # A confirmed manual receipt replaces only this skipped milestone in the view.
+            if (row["stage"] == "replenishment" and row["status"] == "success" and item["state"] == "skipped"
+                    and manual.get("manual") is True and manual.get("stage") == "replenishment"
+                    and manual.get("status") == "success" and manual.get("state") == "sent"
+                    and manual.get("delivery") == "confirmed" and manual.get("http") == 200
+                    and type(manual.get("errcode")) is int and manual["errcode"] == 0):
+                item.update(state="sent", manual=True)
+            result.append(item)
     return result
 
 
@@ -220,6 +258,12 @@ class Monitor:
         live = progress.get("steps") or {}
         if not isinstance(live, dict):
             live = {}
+        dates = {}
+        for name in ("snapshot_date", "biz_date"):
+            logged = re.search(rf"\b{name}\s*:\s*(\d{{4}}-\d\d-\d\d)", check_log)
+            dates[name] = (row.get(name) if re.fullmatch(r"\d{4}-\d\d-\d\d", str(row.get(name))) else
+                           logged[1] if logged else None)
+        checkpoint = row["checkpoint"] if isinstance(row.get("checkpoint"), dict) else {}
         for key, job in JOBS.items():
             detail = live[key] if isinstance(live.get(key), dict) else {}
             s = steps.get(key) or detail
@@ -239,16 +283,17 @@ class Monitor:
             why = [JOBS[n].label if n in JOBS else SOURCES[n][0] for n in reasons
                    if isinstance(n, str) and (n in JOBS or n in SOURCES)]
             business = detail.get("business_progress") or {}
+            if key == "replenishment" and state in ("success", "reused"):
+                rows = _published_rows(self.folder, stamp, dates["snapshot_date"], checkpoint)
+                label = "已复用补货明细" if state == "reused" else "已发布补货明细"
+                info = dict(label=label, rows=rows, done=None, total=None) if rows is not None else None
+            else:
+                info = _progress(business) if isinstance(business, dict) else None
             timeline.append(dict(key=key, name=job.label, status=state, blocked_by=why,
                                  started_at=_iso(s.get("started_at") or s.get("started_at_utc")),
                                  seconds=number(s.get("elapsed_seconds")), attempts=number(s.get("attempts")),
-                                 progress=_progress(business) if isinstance(business, dict) else None,
+                                 progress=info,
                                  avg=round(mean(samples), 1) if samples else None, samples=len(samples)))
-        dates = {}
-        for name in ("snapshot_date", "biz_date"):
-            logged = re.search(rf"\b{name}\s*:\s*(\d{{4}}-\d\d-\d\d)", check_log)
-            dates[name] = (row.get(name) if re.fullmatch(r"\d{4}-\d\d-\d\d", str(row.get(name))) else
-                           logged[1] if logged else None)
         if status == "stale":
             issues.append(dict(step="监控信号中断", reason="已超过 3 分钟没有收到运行心跳，暂时无法确认任务是否仍在执行。"))
         if status == "failed" and not issues:
@@ -261,14 +306,14 @@ class Monitor:
             next(choice for choice in choices if choice["run_stamp"] == stamp)["seconds"] = elapsed
         origin = row.get("resumed_from")
         release = row.get("release", "")
-        checkpoint = row.get("checkpoint") or {}
+        manual = _json(self.folder / f"dingtalk_notify_run_{stamp}_replenishment_success.manual.json", stamp)
         result["run"] = dict(run_stamp=stamp, status=status, started_at=_iso(row.get("started_at")),
             finished_at=_iso(row.get("finished_at")), seconds=elapsed, issues=issues, checks=checks,
             heartbeat=_iso(progress.get("observer_heartbeat_at_utc")), timeline=timeline,
             resumed_from=origin if STAMP.fullmatch(str(origin)) else None,
             release=release if re.fullmatch(r"[0-9a-f]{20}|dev", str(release)) else None,
             recovery_check=bool(active and isinstance(recovery, dict) and recovery.get("status") == "running"),
-            can_validate=bool(status in ("failed","stale") and isinstance(checkpoint, dict)
+            can_validate=bool(status in ("failed","stale")
                               and checkpoint.get("local") and checkpoint.get("inputs")),
-            notifications=_notifications(row.get("notifications") or []), **dates)
+            notifications=_notifications(row.get("notifications"), manual), **dates)
         return result

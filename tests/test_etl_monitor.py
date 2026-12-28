@@ -125,3 +125,82 @@ def test_each_work_table_emits_a_known_step_without_sql_or_parameters(monkeypatc
     assert len(lines) == len(statements)
     assert [evidenced_progress(line)["done"] for line in lines] == list(range(len(lines)))
     assert all("dashboard_" not in line for line in lines)
+
+
+def _replenishment_run(folder, state="success", checkpoint=None, log=""):
+    summary(folder, status="running" if state == "running" else "success",
+            steps=[dict(key="replenishment", status=state)], checkpoint=checkpoint,
+            notifications=[dict(stage="replenishment", status="success", state="skipped")])
+    write(folder / f"etl_run_progress_{STAMP}.json", run_stamp=STAMP,
+          observer_heartbeat_at_utc=NOW.isoformat(), steps={"replenishment": {
+              "status": state, "business_progress": evidenced_progress(
+                  "[success] replenishment_result: affected_rows=10084")}})
+    (folder / f"etl_replenishment_run_{STAMP}.log").write_text(log, encoding="utf8")
+
+
+_BATCH = "b" * 32
+_VERIFIED = "[success] replenishment_business_result: snapshot_date=2026-12-28 rows=10039\n"
+_COMMIT = f"[success] replenishment_published: snapshot_date=2026-12-28 batch_id={_BATCH}\n"
+_WRITES = "[success] replenishment_result: affected_rows=10084\n"
+
+
+@pytest.mark.parametrize("state", ["success", "reused"])
+@pytest.mark.parametrize("rows", [0, 2345])
+def test_monitor_uses_published_count_even_for_an_empty_or_reused_batch(monitor, tmp_path, state, rows):
+    _replenishment_run(tmp_path, state, {"publication": _BATCH, "result_rows": rows},
+                       _VERIFIED + _COMMIT + _WRITES)
+    data = monitor.read()["run"]
+    assert data["timeline"][2]["progress"]["rows"] == rows
+    assert "10084" not in str(data) and _BATCH not in str(data)
+
+
+@pytest.mark.parametrize("log,expected", [
+    (_VERIFIED + _COMMIT + _WRITES, 10039),
+    (_VERIFIED.replace("10039", "0") + _COMMIT + _WRITES, 0),
+    (_VERIFIED + _COMMIT.replace(_BATCH, "a" * 32) + _WRITES, None),
+    (_VERIFIED.replace("2026-12-28", "2026-12-27") + _COMMIT + _WRITES, None),
+    (_VERIFIED + _COMMIT.replace("2026-12-28", "2026-12-27") + _WRITES, None),
+    (_VERIFIED + _VERIFIED + _COMMIT + _WRITES, None),
+    (_COMMIT + _VERIFIED + _WRITES, None),
+    (_VERIFIED + _WRITES, None),
+    (_WRITES, None),
+])
+def test_earlier_summary_needs_the_same_publication_and_date(monitor, tmp_path, log, expected):
+    _replenishment_run(tmp_path, checkpoint={"publication": _BATCH}, log=log)
+    step = monitor.read()["run"]["timeline"][2]
+    assert (step["progress"] or {}).get("rows") == expected
+
+
+@pytest.mark.parametrize("state", ["running", "failed"])
+def test_no_published_count_for_unconfirmed_step(monitor, tmp_path, state):
+    _replenishment_run(tmp_path, state, {"publication": _BATCH, "result_rows": 10039}, _VERIFIED + _WRITES)
+    step = monitor.read()["run"]["timeline"][2]
+    assert (step["progress"] or {}).get("rows") is None
+
+
+def test_manual_dingtalk_confirmation_overrides_only_the_matching_skipped_notice(monitor, tmp_path):
+    _replenishment_run(tmp_path)
+    path = tmp_path / f"dingtalk_notify_run_{STAMP}_replenishment_success.manual.json"
+    receipt = dict(run_stamp=STAMP, manual=True, state="sent", status="success", stage="replenishment",
+                   delivery="confirmed", http=200, errcode=0, message="private")
+    for change in ({"run_stamp": "20261228_091201"}, {"errcode": 123}, {"delivery": "unknown"},
+                   {"manual": False}, {"http": 500}, {"state": "sending"}):
+        write(path, **{**receipt, **change})
+        assert monitor.read()["run"]["notifications"][0]["state"] == "skipped"
+    write(path, **receipt)
+    notices = monitor.read()["run"]["notifications"]
+    assert len(notices) == 1 and notices[0]["state"] == "sent"
+    assert notices[0]["manual"] is True and "private" not in str(notices)
+
+
+@pytest.mark.parametrize("rows", [True, -1, "7", 8.5, {}, 10**20])
+def test_bad_publication_metadata_never_falls_back_to_write_volume(monitor, tmp_path, rows):
+    _replenishment_run(tmp_path, checkpoint={"publication": _BATCH, "result_rows": rows}, log=_WRITES)
+    assert monitor.read()["run"]["timeline"][2]["progress"] is None
+
+
+def test_legacy_without_a_marker_uses_only_checked_business_rows_for_its_date(monitor, tmp_path):
+    _replenishment_run(tmp_path, log=_VERIFIED + _WRITES)
+    assert monitor.read()["run"]["timeline"][2]["progress"]["rows"] == 10039
+    _replenishment_run(tmp_path, log=_VERIFIED.replace("2026-12-28", "2026-12-27") + _WRITES)
+    assert monitor.read()["run"]["timeline"][2]["progress"] is None
