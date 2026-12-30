@@ -147,17 +147,17 @@ def layer_rows(conn, level=None, store=None):
     return conn.execute(re.sub(r'%\((\w+)\)s', r':\1', sql), params).fetchall()
 
 
-def test_zero_group_layer_filter_counts_and_sort_agree_with_zero_days():
+def test_zero_group_preview_does_not_override_saved_level_filter_or_sort():
     with snapshot_cursor() as (conn, cursor):
         layer_fixture(conn)
         assert calculate(cursor)['preview_support_days'] == 0
-        urgent = layer_rows(conn, level='紧急补货')
-        assert len(urgent) == 2
-        assert all(r['level_sort'] == 1 and r['replenish_qty'] == 0 for r in urgent)
-        assert not layer_rows(conn, level='计划补货')
-        assert len(layer_rows(conn, level='紧急补货', store='A')) == 1
+        planned = layer_rows(conn, level='计划补货')
+        assert len(planned) == 2
+        assert all(r['level_sort'] == 3 and r['replenish_qty'] == 0 for r in planned)
+        assert not layer_rows(conn, level='紧急补货')
+        assert len(layer_rows(conn, level='计划补货', store='A')) == 1
         assert len(layer_rows(conn, level='日销为0')) == 1
-        assert layer_rows(conn)[0]['level'] == '紧急补货'
+        assert layer_rows(conn)[0]['level'] == '计划补货'
 
 
 @pytest.mark.parametrize('change', [

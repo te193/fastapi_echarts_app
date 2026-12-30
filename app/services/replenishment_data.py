@@ -663,6 +663,7 @@ class ReplenishmentDataService(ReaderConnections):
                 for col in self._export_columns(conn)
             ]
             column_names = {col["name"] for col in columns}
+            snapshot_columns = self._regular_snapshot_columns(conn, selected_date)
             filters, params = self._build_where(
                 selected_date,
                 level,
@@ -672,7 +673,7 @@ class ReplenishmentDataService(ReaderConnections):
                 keyword,
                 category_expr=period_metrics["category_expr"],
                 moq_status=moq_status,
-                regular_fields=REGULAR_COLUMNS.issubset(column_names),
+                regular_fields=REGULAR_COLUMNS.issubset(snapshot_columns),
                 decision_path=decision_path,
                 has_trial="trial_fixed_replenish_qty" in column_names,
             )
@@ -684,7 +685,7 @@ class ReplenishmentDataService(ReaderConnections):
                     + ["executable_replenish_qty", "calculated_replenish_qty"]
                 )
             )
-            if REGULAR_COLUMNS.issubset(column_names) and "regular_detail" in self._regular_snapshot_columns(conn, selected_date):
+            if REGULAR_COLUMNS.issubset(column_names) and "regular_detail" in snapshot_columns:
                 selected_columns.append("regular_detail")
             rows = self._export_items(
                 conn,
@@ -1229,6 +1230,9 @@ class ReplenishmentDataService(ReaderConnections):
             clauses.append(f"{REGULAR_POSITIVE} and {REGULAR_FILTERS[level]}")
         elif regular_fields and level in REGULAR_PATHS:
             clauses.append(f"regular_rule_version is not null and {REGULAR_PATHS[level]}")
+        elif regular_fields and level == LEVEL_BELOW_MOQ:
+            # MOQ is an execution status. Keep the saved level even when quantity is zero.
+            clauses.append("moq_status = 'below_minimum'")
         elif regular_fields and level == "未取得日销":
             # Keep previously bookmarked links usable without offering a mixed tab.
             clauses.append("support_replenish_level_sort in (10, 14, 15)")
@@ -1271,8 +1275,8 @@ class ReplenishmentDataService(ReaderConnections):
             "level_history_recovery": LEVEL_HISTORY_RECOVERY,
             "level_below_moq": LEVEL_BELOW_MOQ,
         }
-        display_level_expr = self._display_level_expr()
         regular = params.get("regular_fields", False)
+        display_level_expr, _ = self._snapshot_levels(regular)
         amounts = self._snapshot_amounts(regular)
         calc_pool_condition = self._calc_pool_condition(regular_fields=regular)
         # These filters and subtotals share a predicate. Count positive target
@@ -1401,20 +1405,22 @@ class ReplenishmentDataService(ReaderConnections):
                 f"""
                 select
                     {display_level_sort_expr} as display_level_sort,
+                    {display_level_expr} as display_level,
                     coalesce({category_expr}, '未分类') as abcd_category,
                     count(*) as sku_count
                 from {self._role_source(params)} role_rows
                 where {filters}
-                group by display_level_sort, coalesce({category_expr}, '未分类')
+                group by display_level_sort, display_level, coalesce({category_expr}, '未分类')
                 order by display_level_sort, sku_count desc, abcd_category
                 """,
                 query_params,
             )
             mix_rows = cursor.fetchall()
-        category_mix: dict[int, list[dict[str, Any]]] = {}
+        # Trial rows can share a rank with 日销为0 while carrying a distinct ETL level.
+        category_mix: dict[tuple[int, str], list[dict[str, Any]]] = {}
         for row in mix_rows:
-            sort = to_int(row.get("display_level_sort"))
-            category_mix.setdefault(sort, []).append(
+            key = (to_int(row.get("display_level_sort")), row.get("display_level") or LEVEL_UNKNOWN)
+            category_mix.setdefault(key, []).append(
                 {
                     "category": row.get("abcd_category") or "未分类",
                     "sku_count": to_int(row.get("sku_count")),
@@ -1432,7 +1438,7 @@ class ReplenishmentDataService(ReaderConnections):
                 "replenish_cost": round(to_float(row.get("replenish_cost")), 2),
                 "missing_cost_count": to_int(row.get("missing_cost_count")),
                 "avg_support_days": round(to_float(row.get("avg_support_days")), 2),
-                "category_mix": category_mix.get(to_int(row.get("display_level_sort")), []),
+                "category_mix": category_mix.get((to_int(row.get("display_level_sort")), row.get("display_level") or LEVEL_UNKNOWN), []),
                 "path_mix": [{"path": key, "count": to_int(row.get(f"path_{key}_count")),
                               "positive": to_int(row.get(f"path_{key}_positive"))} for key in paths],
             }
@@ -1542,11 +1548,12 @@ class ReplenishmentDataService(ReaderConnections):
         return f"coalesce({prefix}replenish_block_reason, '') = %(level_followed_block)s"
 
     def _snapshot_levels(self, regular_fields: bool, alias: str = "") -> tuple[str, str]:
-        """Split pre-migration level 10 using the dated ETL reasons, never today's role filter."""
-        name, rank = self._display_level_expr(alias), self._display_level_sort_expr(alias)
+        """Use the ETL level and rank for both regular and trial rows in a modern snapshot."""
         if not regular_fields:
-            return name, rank
+            return self._display_level_expr(alias), self._display_level_sort_expr(alias)
         p = f"{alias}." if alias else ""
+        name, rank = f"{p}support_replenish_level", f"{p}support_replenish_level_sort"
+        # Pre-migration snapshots stored several reasons together under level 10.
         legacy = (f"{p}support_replenish_level_sort = 10 and {p}support_replenish_level = '未取得日销' "
                   f"and {p}regular_rule_version is not null")
         failed = f"{p}regular_route is null and instr({p}regular_reason, '角色未达标') > 0"

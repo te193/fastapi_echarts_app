@@ -400,3 +400,48 @@ def test_role_and_snapshot_route_filters_match_summary_and_export(service):
             assert service._summary(conn, *where)["sku_count"] == len(expected)
             rows = service._export_items(conn, *where, "", "", ["seller_sku_adj"])
             assert {row["seller_sku_adj"] for row in rows} == expected
+
+
+def test_saved_levels_match_list_filter_totals_and_purchase_sheets(service):
+    from app.services.replenishment_workbook import _replenishment_sheet_name
+
+    with sqlite3.connect(":memory:") as db:
+        conn = Snapshot(db, regular=True)
+        plan = dict(regular_rule_version=VERSION, regular_route="C",
+                    support_replenish_level="计划补货", support_replenish_level_sort=3)
+        conn.add("merged", 275, asin_merge_flag=1, group_fulfillable_quantity=830,
+                 daily_avg_sales=8.63092, arrival_inventory_support_days=89.18, **plan)
+        conn.add("single", 90, afn_fulfillable_quantity=8, **plan)
+        conn.add("moq", moq_status="below_minimum", calculated_replenish_qty=25, **plan)
+        conn.add("trial", 100, trial_fixed_replenish_qty=100, afn_fulfillable_quantity=1)
+        items, _, summary = read_rows(service, conn, level="计划补货")
+        assert set(items) == {"merged", "single", "moq"}
+        assert summary["planned_count"] == 3 and summary["moq_warning_count"] == 1
+        assert summary["replenish_qty"] == 365 and summary["calc_msku_count"] == 2
+        assert set(read_rows(service, conn, level="低于最小起订量")[0]) == {"moq"}
+        assert set(read_rows(service, conn, level="建议补货")[0]) == {"trial"}
+        filters, params = service._build_where(DAY.isoformat(), "计划补货", "all", "all", "all", "",
+                                               regular_fields=True)
+        rows = service._export_items(conn, filters, params, "", "", [
+            "seller_sku_adj", "regular_route", "regular_rule_version", "replenish_qty",
+            "support_replenish_level", "support_replenish_level_sort"])
+        assert len(rows) == 3
+        for row in rows:
+            item = items[row["seller_sku_adj"]]
+            assert item["level"] == row["support_replenish_level"] == "计划补货"
+            assert item["level_sort"] == row["support_replenish_level_sort"] == 3
+            assert _replenishment_sheet_name(row) == ("老品计划补货" if item["replenish_qty"] else None)
+
+
+def test_category_counts_do_not_mix_saved_levels_that_share_a_rank(service):
+    with sqlite3.connect(":memory:") as db:
+        conn = Snapshot(db, regular=True)
+        for label in ("日销为0", "缺少有效首次可售日"):
+            conn.add(label, support_replenish_level=label, support_replenish_level_sort=5)
+        filters, params = service._build_where(DAY.isoformat(), "all", "all", "all", "all", "",
+                                               regular_fields=True)
+        expr = service._product_category_metric_sql(30)["category_expr"]
+        layers = service._level_summary(conn, filters, params, expr)
+        assert len(layers) == 2
+        for layer in layers:
+            assert sum(r["sku_count"] for r in layer["category_mix"]) == layer["sku_count"] == 1

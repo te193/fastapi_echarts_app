@@ -16,6 +16,7 @@ from .replenishment_order_export import (
 
 
 REPLENISHMENT_EXPORT_HEADER_COMMENTS = {
+    "support_replenish_level": "取当日补货快照的层级。常规补货按预计到货时的可售天数分层，当前 FBA 可售天数仅供参考。未达起订量时可执行数量为零。",
     "regular_route": "近期稳定（C）按近90天和最近三个完整自然月判定。历史优秀（B）按近180天和365天判定。",
     "route_sales_roles": "取本次补货判定快照。C 展示近90天及最近三个完整自然月，B 展示近180天和365天。跟卖组按组员合计判定。",
     "fba_local_quantity": "FBA本地 = FBA总库存+本地库存",

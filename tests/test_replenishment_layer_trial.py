@@ -28,19 +28,18 @@ def evaluate(**changes):
             seller_sku_adj text, afn_fulfillable_quantity real);''')
         return c.execute(sql,{**s._with_display_level_params({}),**fields}).fetchone()[0]
 
-@pytest.mark.parametrize('qty,daily,expected',[(0,1,TIGHT),(35,1,TIGHT),(35.0001,1,'库存充足'),
-    (100,1,'库存充足'),(2,.681818,TIGHT),(2,0,'库存充足'),(2,None,'库存充足'),(None,1,'库存充足')])
-def test_only_original_sufficient_zero_demand_and_tight_stock_is_split(qty,daily,expected):
-    assert evaluate(afn_fulfillable_quantity=qty,daily_avg_sales=daily)==expected
+@pytest.mark.parametrize('qty,daily',[(0,1),(35,1),(35.0001,1),(100,1),(2,.681818),(2,0),(2,None),(None,1)])
+def test_tight_stock_is_a_risk_hint_only(qty,daily):
+    assert evaluate(afn_fulfillable_quantity=qty,daily_avg_sales=daily)=='库存充足'
 
 @pytest.mark.parametrize('sort,label',[(1,'紧急补货'),(2,'建议补货'),(3,'计划补货'),(5,'日销为0')])
 def test_original_levels_remain_unchanged(sort,label):
     assert evaluate(support_replenish_level_sort=sort,support_replenish_level=label)==label
 
-@pytest.mark.parametrize('qty,expected',[(2,'紧急补货'),(35,'紧急补货'),(35.001,'建议补货'),(65.001,'计划补货')])
-def test_positive_demand_uses_fulfillable_days_not_original_total_tier(qty,expected):
+@pytest.mark.parametrize('qty',[2,35,35.001,65.001,110])
+def test_positive_demand_keeps_saved_tier_at_any_fba_coverage(qty):
     assert evaluate(afn_fulfillable_quantity=qty,support_replenish_level_sort=3,
-        support_replenish_level='计划补货',executable_replenish_qty=50,calculated_replenish_qty=50)==expected
+        support_replenish_level='计划补货',executable_replenish_qty=50,calculated_replenish_qty=50)=='计划补货'
 
 def test_linear_flow_pairing_keeps_new_missing_and_category_transition_rows():
     from datetime import date

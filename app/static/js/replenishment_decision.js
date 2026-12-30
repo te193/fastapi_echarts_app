@@ -249,7 +249,7 @@
       formula = `<div class="rd-breakdown"><div><span>${trial?"试销定量":"整箱测算"}</span><span>${packText}</span><b>${num(calc)} 件</b></div>
         <div><span>起订量判断</span><span>${moqText}</span><b>${num(qty)} 件</b></div>${math}</div>`;
     }
-    const context = known(row.preview_support_days) ? `<div class="rd-caption">当前可售 ${num(row.preview_support_days)} 天，按 FBA 可用库存分层。采购判断看综合库存扣除交期需求后的支撑天数。</div>` : "";
+    const context = known(row.preview_support_days) ? `<div class="rd-caption">当前可售 ${num(row.preview_support_days)} 天，仅供参考。补货层级取自当日快照，按综合库存扣除采购交期后的可售天数判断。</div>` : "";
     return stage(trial ? 2 : 4, trial ? "试销补货测算" : "库存与补货量",action,`${context}<div class="rd-facts rd-stock">${cells}</div>${parts}${formula}<div class="rd-foot">日销、天数及货值按原始精度计算，页面显示值已四舍五入。</div>`);
   }
   function render(area,row) {

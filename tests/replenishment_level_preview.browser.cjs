@@ -26,7 +26,7 @@ const origin = process.env.PREVIEW_URL || 'http://127.0.0.1:8001';
     const data=await (await loaded).json();
     assert.match(page.url(),/\/replenishment\?/);
     assert.equal(data.items.length,1);
-    assert.equal(data.items[0].level,'可售紧张，暂不新增补货');
+    assert.equal(data.items[0].level,'库存充足');
     assert.equal(data.items[0].original_level,'库存充足');
     assert.equal(data.items[0].preview_support_days,2.93);
     assert.equal(data.items[0].replenish_qty,0);
@@ -39,7 +39,7 @@ const origin = process.env.PREVIEW_URL || 'http://127.0.0.1:8001';
     assert.equal(await page.locator('#summaryViewBtn').count(),1);
     assert.equal(await page.locator('.side-nav').count(),1);
     assert.equal(await page.locator('#summaryGrid .action-kpi-card').count(),5);
-    assert.equal(await page.locator('[data-level="可售紧张，暂不新增补货"]').count() > 0,true);
+    assert.equal(await page.locator('[data-level="可售紧张，暂不新增补货"]').count(),0);
     const bounds=await page.locator('#tableWrap .ag-row [col-id="level"]').first().evaluate(cell=>{
       const badge=cell.querySelector('.status-pill'), a=cell.getBoundingClientRect(), b=badge.getBoundingClientRect();
       return {fits:b.left>=a.left && b.right<=a.right && b.top>=a.top && b.bottom<=a.bottom};

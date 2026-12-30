@@ -4,18 +4,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_replenishment_layer_help_uses_original_day_thresholds():
-    script = (ROOT / "app" / "static" / "js" / "replenishment.js").read_text(encoding="utf-8")
-    help_text = script[script.index("LEVEL_HELP[LEVEL_URGENT]"):script.index("LEVEL_HELP[LEVEL_ZERO_SALES]")]
-    assert r"<= 35 \u5929" in help_text
-    assert r"35 \u5929 <" in help_text
-    assert r"<= 65 \u5929" in help_text
-    assert r"65 \u5929 <" in help_text
-    assert r"<= 90 \u5929" in help_text
-    assert "> 90 " in help_text
-    assert "<= 50 " not in help_text
-    assert "<= 80 " not in help_text
-    assert "105 " not in help_text
+def test_replenishment_layer_help_uses_etl_arrival_coverage():
+    script = (ROOT / "app/static/js/replenishment.js").read_text(encoding="utf-8")
+    template = (ROOT / "app/templates/replenishment.html").read_text(encoding="utf-8")
+    detail = (ROOT / "app/static/js/replenishment_decision.js").read_text(encoding="utf-8")
+    for threshold in ("到货时可售天数 ≤ 35 天", "35 天 < 到货时可售天数 ≤ 65 天",
+                      "65 天 < 到货时可售天数 ≤ 90 天", "到货时可售超过 90 天"):
+        assert threshold in script
+    assert "当前 FBA 可售天数仅供参考" in template
+    assert "按 FBA 可用库存分层" not in detail
+    assert "分层采用 FBA" not in script
 
 
 def test_margin_price_popover_uses_document_capture_click_delegate():
@@ -34,9 +32,9 @@ def test_margin_price_assets_use_cache_busting_versions():
     replenishment_template = (ROOT / "app" / "templates" / "replenishment.html").read_text(encoding="utf-8")
 
     assert "styles.css') }}?v=20260818rolegrid1" in base_template
-    assert "replenishment.js') }}?v=20261228batch" in replenishment_template
+    assert "replenishment.js') }}?v=20261230levels" in replenishment_template
     assert replenishment_template.index("js/replenishment_export.js") < replenishment_template.index("js/replenishment.js")
-    assert "replenishment_decision.js') }}?v=20261228trace" in replenishment_template
+    assert "replenishment_decision.js') }}?v=20261230levels" in replenishment_template
     assert "replenishment_decision.css') }}?v=20261224levels" in replenishment_template
     assert "replenishment_tracking_summary.js') }}?v=20261224role90" in replenishment_template
 

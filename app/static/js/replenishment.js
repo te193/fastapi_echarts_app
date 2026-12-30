@@ -16,28 +16,15 @@
     "\u660e\u661f\u4ea7\u54c1"
   ];
   var LEVEL_HELP = {};
-  LEVEL_HELP[LEVEL_URGENT] = [
-    "\u5224\u5b9a\uff1a\u5e93\u5b58\u652f\u6491\u5929\u6570 <= 35 \u5929\u3002",
-    "\u652f\u6491\u5929\u6570 = (\u53ef\u7528\u5e93\u5b58 + \u5728\u9014\u5e93\u5b58 + \u672c\u5730\u5e93\u5b58 + \u91c7\u8d2d\u8ba1\u5212\u6570) / \u65e5\u9500\u3002",
-    "\u8865\u8d27\u6570\u91cf\u6309\u9700\u6c42\u91cf\u7ed3\u5408\u91c7\u8d2d\u7bb1\u89c4\u53d6\u6574\uff0c\u8865\u8d27\u8d27\u503c = \u8865\u8d27\u6570\u91cf * (\u91c7\u8d2d\u5355\u4ef7 + \u5934\u7a0b\u8fd0\u8d39)\u3002",
-    "\u4ea7\u54c1\u5206\u7c7b\u5360\u6bd4 = \u8be5\u5206\u5c42\u5185\u5bf9\u5e94\u5206\u7c7b MSKU \u6570 / \u8be5\u5206\u5c42 MSKU \u603b\u6570\u3002"
-  ];
-  LEVEL_HELP[LEVEL_SUGGESTED] = [
-    "\u5224\u5b9a\uff1a35 \u5929 < \u5e93\u5b58\u652f\u6491\u5929\u6570 <= 65 \u5929\u3002",
-    "\u652f\u6491\u5929\u6570 = (\u53ef\u7528\u5e93\u5b58 + \u5728\u9014\u5e93\u5b58 + \u672c\u5730\u5e93\u5b58 + \u91c7\u8d2d\u8ba1\u5212\u6570) / \u65e5\u9500\u3002",
-    "\u8865\u8d27\u6570\u91cf\u6309\u9700\u6c42\u91cf\u7ed3\u5408\u91c7\u8d2d\u7bb1\u89c4\u53d6\u6574\uff0c\u8865\u8d27\u8d27\u503c = \u8865\u8d27\u6570\u91cf * (\u91c7\u8d2d\u5355\u4ef7 + \u5934\u7a0b\u8fd0\u8d39)\u3002",
-    "\u4ea7\u54c1\u5206\u7c7b\u5360\u6bd4 = \u8be5\u5206\u5c42\u5185\u5bf9\u5e94\u5206\u7c7b MSKU \u6570 / \u8be5\u5206\u5c42 MSKU \u603b\u6570\u3002"
-  ];
-  LEVEL_HELP[LEVEL_PLANNED] = [
-    "\u5224\u5b9a\uff1a65 \u5929 < \u5e93\u5b58\u652f\u6491\u5929\u6570 <= 90 \u5929\u3002",
-    "\u652f\u6491\u5929\u6570 = (\u53ef\u7528\u5e93\u5b58 + \u5728\u9014\u5e93\u5b58 + \u672c\u5730\u5e93\u5b58 + \u91c7\u8d2d\u8ba1\u5212\u6570) / \u65e5\u9500\u3002",
-    "\u8865\u8d27\u6570\u91cf\u6309\u9700\u6c42\u91cf\u7ed3\u5408\u91c7\u8d2d\u7bb1\u89c4\u53d6\u6574\uff0c\u8865\u8d27\u8d27\u503c = \u8865\u8d27\u6570\u91cf * (\u91c7\u8d2d\u5355\u4ef7 + \u5934\u7a0b\u8fd0\u8d39)\u3002",
-    "\u4ea7\u54c1\u5206\u7c7b\u5360\u6bd4 = \u8be5\u5206\u5c42\u5185\u5bf9\u5e94\u5206\u7c7b MSKU \u6570 / \u8be5\u5206\u5c42 MSKU \u603b\u6570\u3002"
-  ];
+  [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].forEach(function (level, index) {
+    LEVEL_HELP[level] = [
+      ['到货时可售天数 ≤ 35 天。', '35 天 < 到货时可售天数 ≤ 65 天。', '65 天 < 到货时可售天数 ≤ 90 天。'][index],
+      '到货时可售天数 = 综合库存 ÷ 补货日销 − 有效采购交期。分层取自当日补货快照，当前 FBA 可售天数仅供参考。',
+      '实际补货量还受采购资格、箱规和最小起订量影响，具体原因见「补货路径 / 未补原因」。'
+    ];
+  });
   LEVEL_HELP[LEVEL_SUFFICIENT] = [
-    "判断：原始补货分层不在紧急/建议/计划补货三层，且未触发日销为0或历史兜底。",
-    "通常表示库存支撑天数 > 90 天，当前不进入补货计算。",
-    "补货数量按 0 展示。"
+    '常规补货预计到货时可售超过 90 天，本轮无需补货。'
   ];
   LEVEL_HELP[LEVEL_ZERO_SALES] = [
     "判断：用于计算库存支撑天数的日销 <= 0。",
@@ -84,15 +71,7 @@
   LEVEL_HELP['非承接链接'] = ['合并组在承接链接上计入建议量，此行不重复补货。'];
   LEVEL_HELP['禁补店铺'] = ['当前店铺禁止补货。'];
   LEVEL_HELP['无可承接补货店铺'] = ['当前合并组没有可承接建议的链接。'];
-  LEVEL_HELP['可售紧张，暂不新增补货'] = ['原层级为库存充足，原补货量为0，FBA当前可售库存÷补货日销≤35天。', '核对到货或发货进度，不新增采购。原紧急、建议、计划、日销为0、历史兜底及MOQ规则保持原样。'];
   LEVEL_HELP['提前补货'] = ['温州中信搬厂备货：2026年12月1—5日，对已确认名单提前下一次正常补货。', '按当日库存、日销及固定的原预计下单日期重算，沿用箱规和MOQ；已有采购任务时暂缓新增建议。', '库存天数和采购交期仍显示实际值；本提示不代表已经下单。'];
-  [LEVEL_URGENT, LEVEL_SUGGESTED, LEVEL_PLANNED].forEach(function (level, index) {
-    LEVEL_HELP[level] = [
-      ['需补货且当前可售天数≤35天。', '需补货且35天<当前可售天数≤65天。', '需补货且当前可售天数>65天。'][index],
-      '分层采用 FBA 严格可售库存 ÷ 补货日销，不计在途和本地库存，不扣采购交期。',
-      '采购库存池包含FBA可用及在途、本地库存池、海外仓可用及在途；按原交期、需求和箱规规则计算补货量。合并组缺少可靠可售口径时保留原组层级。'
-    ];
-  });
   var text = {
     loading: "\u52a0\u8f7d\u4e2d...",
     loadFailed: "\u52a0\u8f7d\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u8865\u8d27\u7ed3\u679c\u8868\u3002",
@@ -1077,9 +1056,6 @@
   function renderReplenishmentLevelCell(params) {
     var value = params.value || '';
     var classes = 'status-pill replenishment-level-badge level-' + app.escapeHtml(String((params.data || {}).level_sort || ''));
-    if (value === '可售紧张，暂不新增补货') {
-      return '<span class="' + classes + '" title="' + app.escapeHtml(value) + '"><strong>可售紧张</strong><small>暂不新增补货</small></span>';
-    }
     return '<span class="' + classes + '" title="' + app.escapeHtml(value) + '">' + app.escapeHtml(value) + '</span>';
   }
 
@@ -1110,13 +1086,13 @@
       onFilterChanged: handleGridFilterChanged,
       columnDefs: [
         { headerName: text.level, field: "level", pinned: "left", width: 138, minWidth: 132, maxWidth: 190, sort: colSort("level"), cellClass: 'replenishment-level-cell', tooltipField: 'level', cellRenderer: renderReplenishmentLevelCell },
-        { headerName: '当前可售天数', field: 'preview_support_days', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
+        { headerName: '当前可售天数', field: 'preview_support_days', headerTooltip: 'FBA 当前可售库存 ÷ 补货日销。合并组使用组数据，仅供判断眼前的库存风险。', width: 140, sortable: false, tooltipField: 'calculation_reason', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: '总库存可支撑天数', field: 'support_days', colId: 'total_support_days', width: 174, sortable: false, type: 'numericColumn', headerTooltip: '总库存可支撑天数＝采购库存池÷补货日销。包含FBA可用、FBA在途、本地库存池、海外仓可用及海外仓在途。历史快照按当时已采集范围展示。', cellRenderer: function (params) { return params.value == null ? '—' : formatNumber(params.value, 2); } },
         { headerName: "MSKU / SKU", field: "msku", pinned: "left", width: 178, sort: colSort("msku"), cellRenderer: renderReplenishmentCodeCell },
         { headerName: '补货路径 / 未补原因', field: 'regular_route', width: 218, sortable: false,
           valueGetter: function (params) { return params.data && window.replenishmentDecision.decision(params.data)?.label; },
           tooltipValueGetter: function (params) { return params.data && window.replenishmentDecision.decision(params.data)?.reason; },
-          headerTooltip: '点击查看销售角色、试销采购资格、到货库存和起订量。分层反映可售情况，可执行采购量还需通过其他条件。', cellRenderer: renderDecisionLink },
+          headerTooltip: '点击查看销售角色、试销采购资格、到货库存和起订量。分层取自补货快照，可执行采购量还需通过其他条件。', cellRenderer: renderDecisionLink },
         { headerName: text.store, field: "store", width: 130, sort: colSort("store") },
         { headerName: text.site, field: "country", width: 110, sort: colSort("country") },
         { headerName: "库容预警", field: "capacity_status_label", width: 240, sortable: false, tooltipField: "capacity_tooltip", tooltipComponent: CapacityTooltip, headerTooltip: "自动匹配商品仓储类型，比较本行和店铺同类型的全量补货体积与剩余库容。悬停查看体积、剩余及超出量；只预警，不改补货数量。", cellRenderer: renderDashCell },

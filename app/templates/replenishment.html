@@ -77,7 +77,7 @@
 {% block content %}
 <header class="hero hero-compact">
   <h1>&#34917;&#36135;&#35745;&#21010;</h1>
-  <p class="period-hint">按 FBA 当前可售天数分层。补货量结合 FBA、本地及海外仓库存计算。</p>
+  <p class="period-hint">补货层级按预计到货时的可售天数划分，与当日补货快照一致。当前 FBA 可售天数仅供参考。</p>
 </header>
 
 <section class="panel filters-panel">
@@ -360,8 +360,8 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/replenishment_decision.js') }}?v=20261228trace"></script>
+<script src="{{ url_for('static', path='js/replenishment_decision.js') }}?v=20261230levels"></script>
 <script src="{{ url_for('static', path='js/replenishment_export.js') }}?v=20261228"></script>
-<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261228batch"></script>
+<script src="{{ url_for('static', path='js/replenishment.js') }}?v=20261230levels"></script>
 <script src="{{ url_for('static', path='js/replenishment_tracking_summary.js') }}?v=20261224role90"></script>
 {% endblock %}
