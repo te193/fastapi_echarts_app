@@ -69,6 +69,8 @@ REPLENISHMENT_UNITS = {
 }
 SOURCE_KEYS = frozenset(source for job in JOBS.values() for source in job.sources)
 PREFLIGHT_PREFIX = "[readiness] "
+PREFLIGHT_ATTEMPTS = 3
+PREFLIGHT_RETRY_MINUTES = 15
 
 
 def groups(steps, parallel):
@@ -107,3 +109,24 @@ def blockers(key, completed, missing):
     return [first for first in job.needs if first not in completed] + [
         name for name in job.sources if name in missing
     ]
+
+
+def pending_jobs(outcomes, missing, *, can_continue):
+    """Project each unstarted job once, assuming the remaining prerequisites succeed.
+
+    Used for reporting only. A hard stop always overrides a satisfiable dependency.
+    """
+    available = {key for key, state in outcomes.items() if state in ("success", "reused")}
+    direct, downstream, proceeding = [], [], []
+    for key, job in JOBS.items():
+        if key == "source_preflight" or key in outcomes:
+            continue
+        reasons = blockers(key, available, missing)
+        if any(name in job.sources for name in reasons):
+            direct.append(key)
+        elif reasons or not can_continue:
+            downstream.append(key)
+        else:
+            proceeding.append(key)
+            available.add(key)
+    return direct, downstream, proceeding

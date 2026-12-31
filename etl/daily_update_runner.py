@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import json
 import os
@@ -80,6 +80,7 @@ class NotificationRequest:
     exit_code: int
     run_stamp: str
     error_message: str = ""
+    daily_context: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -371,6 +372,8 @@ def build_notification_command(
         str(tracking.stdout),
         "--tracking-stderr",
         str(tracking.stderr),
+        "--product-history-stderr",
+        str(logs.get("product_history").stderr),
         "--pricing-stdout",
         str(pricing.stdout),
         "--pricing-stderr",
@@ -388,6 +391,8 @@ def build_notification_command(
         if legacy is not None:
             command.extend((f'--{option}-stdout', str(legacy.stdout),
                             f'--{option}-stderr', str(legacy.stderr)))
+    if request.daily_context is not None:
+        command.extend(("--daily-context", json.dumps(request.daily_context, separators=(",", ":"))))
     if request.error_message:
         command.extend(("--error-message", request.error_message))
     return command
@@ -588,7 +593,7 @@ def run_daily_update(
             logs=logs,
         )
 
-    def notify(request: NotificationRequest, *, continuing=False) -> None:
+    def notify(request: NotificationRequest, *, continuing=False, wave_results=()) -> None:
         def notification_log(message):
             with suppress(Exception):emit(message)
         terminal = request.stage == 'all' or (request.status == 'failed' and any(
@@ -611,7 +616,23 @@ def run_daily_update(
             notification_log(f"钉钉通知：本次实测已跳过 {request.status}/{request.stage}。")
             return
         try:
-            outcome=notifier(request)
+            if scheduled:
+                # Notifications precede the next wave. Report decisions, not imagined live jobs.
+                # Parallel waves are already drained, even if the peer isn't in step_results yet.
+                outcomes = {r.step.key: r.status for r in (*step_results, *wave_results)}
+                sources = list(missing)
+                if request.status == "waiting":
+                    sources = daily_plan.failed_sources(
+                        logs.get("source_preflight").stdout, legacy="--legacy-regular" in etl_args,
+                    ) or []
+                request = replace(request, daily_context={
+                    "outcomes": outcomes, "missing_sources": sources,
+                    "can_continue": continuing or request.status != "failed",
+                    "attempts": next((r.attempts for r in step_results if r.step.key == "source_preflight"), 1),
+                    "biz_date": dates["biz_date"].isoformat(),
+                    "snapshot_date": dates["snapshot_date"].isoformat(),
+                })
+            outcome = notifier(request)
         except Exception as exc:
             record.update(state='failed',error_type=type(exc).__name__)
             if isinstance(exc,subprocess.TimeoutExpired):record['delivery']='unknown'
@@ -684,7 +705,7 @@ def run_daily_update(
             def child_emit(message):
                 observe(observer,'record_output',step.key,message)
                 emit(message)
-            max_attempts = 3 if step.key == 'source_preflight' and not dry_run else 1
+            max_attempts = daily_plan.PREFLIGHT_ATTEMPTS if step.key == 'source_preflight' and not dry_run else 1
             for attempts in range(1, max_attempts + 1):
                 assert_guard_healthy()
                 if step.key == 'source_preflight':
@@ -710,14 +731,14 @@ def run_daily_update(
                         run_stamp=run_stamp,
                         error_message=(
                             f"远端数据预检第 {attempts}/{max_attempts} 次未通过，"
-                            f"{15} 分钟后进行第 {attempts + 1}/{max_attempts} 次检查。"
+                            f"{daily_plan.PREFLIGHT_RETRY_MINUTES} 分钟后进行第 {attempts + 1}/{max_attempts} 次检查。"
                         ),
                     ))
-                emit(f"[等待重试] 预检未通过（退出码 {exit_code}），15 分钟后进行第 {attempts + 1}/{max_attempts} 次检查。")
+                emit(f"[等待重试] 预检未通过（退出码 {exit_code}），{daily_plan.PREFLIGHT_RETRY_MINUTES} 分钟后进行第 {attempts + 1}/{max_attempts} 次检查。")
                 observe(observer, 'record_output', step.key, json.dumps({
                         "stage": "preflight_wait", "done": attempts, "total": max_attempts,
                     }))
-                sleep(15 * 60)
+                sleep(daily_plan.PREFLIGHT_RETRY_MINUTES * 60)
         except Exception as exc:
             child_exit_confirmed=False
             exit_code = 1
@@ -808,7 +829,8 @@ def run_daily_update(
                 first_failure = result
             # Unknown transport/guard failures must never be treated as an isolated missing table.
             continuing = step.continue_on_failure
-            if scheduled and step.key == 'source_preflight' and result.attempts == 3 and result.child_exit_confirmed:
+            if (scheduled and step.key == 'source_preflight'
+                    and result.attempts == daily_plan.PREFLIGHT_ATTEMPTS and result.child_exit_confirmed):
                 evidence = daily_plan.failed_sources(step_logs.stdout, legacy="--legacy-regular" in etl_args)
                 if evidence:
                     missing.extend(evidence)
@@ -820,7 +842,7 @@ def run_daily_update(
             error_message = (f"{step.label} failed with exit code {exit_code}. "
                              f"See {step_logs.stdout} and {step_logs.stderr}.")
             notify(NotificationRequest("failed", step.stage, exit_code, run_stamp, error_message),
-                   continuing=continuing)
+                   continuing=continuing, wave_results=results)
         if stop:
             break
 

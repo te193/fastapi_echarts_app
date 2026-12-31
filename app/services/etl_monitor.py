@@ -10,20 +10,11 @@ import re
 from statistics import mean
 
 from dashboard_core.daily_plan import JOBS, REPLENISHMENT_UNITS
+from dashboard_core.preflight import SOURCES, preflight_checks
 from dashboard_core.runtime import log_dir, version
 
 ZONE = timezone(timedelta(hours=8))
 STAMP = re.compile(r"[0-9]{8}_[0-9]{6}")
-SOURCES = {
-    "product_performance_daily_source": ("产品表现", "lx_statistics_product_performance"),
-    "restock_snapshot_source": ("补货建议", "etl_dispose_lx_replenishment_suggest_restocking"),
-    "inventory_snapshot_source": ("FBA 库存", "etl_dispose_lx_storage_fba_warehouse_detail"),
-    "listing_price_snapshot_source": ("Listing 价格", "lx_sales_mws_listing"),
-    "limit_price_source_current": ("定价数据", "在库节点_输出定价表"),
-    "dws_product_operation_status_daily": ("运营状态", "dws_product_operation_status_daily"),
-    "dws_product_new_product_purchase_advice": ("新品采购建议", "dws_product_new_product_purchase_advice"),
-    "regular_sales_role_source": ("补货销售角色", "dws_标签表汇总"),
-}
 UNITS = {
     "product_performance_daily": "产品表现", "restock_snapshot": "补货建议",
     "inventory_snapshot": "库存快照", "listing_price_snapshot": "Listing 价格",
@@ -94,31 +85,6 @@ def _status(row, now):
         if not heartbeat or (now-heartbeat).total_seconds() > 180:
             return "stale"
     return state
-
-
-def _preflight(text):
-    result = []
-    for line in text.splitlines():
-        match = re.match(r"^\[(success|failed|skipped)\] source_preflight (\w+):", line)
-        if not match or match[2] not in SOURCES:
-            continue
-        name, table = SOURCES[match[2]]
-        count = re.search(r"\brows=(\d{1,12})", line)
-        day = re.search(r"required_date=(\d{4}-\d\d-\d\d)", line)
-        periods = re.search(r"就绪周期=(\d/\d)", line)
-        missing = re.search(r"缺失周期=([0-9天,]+)", line)
-        expected = re.search(r"302应匹配=(\d+)\s+缺失=(\d+)\s+重复=(\d+)\s+无效键=(\d+)", line)
-        note = ""
-        if match[1] == "skipped":
-            note = "需先取得运营状态"
-        if missing:
-            note = f"缺少 {missing[1].replace(',', '、')}"
-        if expected:
-            note = f"应匹配 {expected[1]}，缺失 {expected[2]}，重复 {expected[3]}，无效键 {expected[4]}"
-        result.append(dict(key=match[2], name=name, table=table, status=match[1], note=note,
-                           date=day[1] if day else None, rows=int(count[1]) if count else None,
-                           periods=periods[1] if periods else None))
-    return result
 
 
 def _problem(key, errors, checks):
@@ -288,7 +254,7 @@ class Monitor:
         progress = _json(self.progress / f"etl_run_progress_{stamp}.json", stamp)
         status = _status(row, now)
         check_log = _file(self.folder / f"etl_source_preflight_run_{stamp}.log")
-        checks = _preflight(check_log)
+        checks = preflight_checks(check_log)
         steps = {s.get("key"): s for s in row["steps"] if isinstance(s, dict) and isinstance(s.get("key"), str)}
         blocked = row.get("blocked") or {}
         if not isinstance(blocked, dict):
@@ -320,7 +286,7 @@ class Monitor:
                        and step.get("status") == "success"]
             samples = [v for v in samples if v is not None][:7]
             reasons = blocked[key] if isinstance(blocked.get(key), list) else []
-            why = [JOBS[n].label if n in JOBS else SOURCES[n][0] for n in reasons
+            why = [JOBS[n].label if n in JOBS else SOURCES[n].name for n in reasons
                    if isinstance(n, str) and (n in JOBS or n in SOURCES)]
             business = detail.get("business_progress") or {}
             if key == "replenishment" and state in ("running", "success", "failed", "stale"):

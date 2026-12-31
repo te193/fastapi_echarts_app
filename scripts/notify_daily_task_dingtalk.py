@@ -17,6 +17,13 @@ import time
 from typing import Iterable
 from urllib import parse, request
 
+# The runner starts this file by path from its verified package, without PYTHONPATH.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from dashboard_core import daily_plan
+from dashboard_core.preflight import SOURCES, preflight_checks
+
 
 MAX_MARKDOWN_CHARS = 15000
 MAX_RESULT_LINES = 140
@@ -549,6 +556,7 @@ def _format_enriched_business_result_summary(
     tracking_stderr: Path,
     return_goods_stdout: Path,
     return_goods_stderr: Path,
+    outcomes: dict | None = None,
 ) -> list[str]:
     lines = _format_business_result_summary(
         preflight_detail,
@@ -633,8 +641,198 @@ def _format_enriched_business_result_summary(
     status_heading = "#### \u72b6\u6001"
     if status_heading in lines:
         status_index = lines.index(status_heading)
-        lines[status_index + 1 :] = ["- 9/9 个每日更新模块执行成功，全部完成"]
+        if outcomes:
+            finished = sum(state in ("success", "reused") for state in outcomes.values())
+            reused = [key for key, state in outcomes.items() if state == "reused"]
+            lines[status_index + 1 :] = [f"- 本批已完成 {finished}/{len(outcomes)} 项任务。"]
+            if reused:
+                lines.append(f"- 其中已核验并复用 {_job_names(reused)}。")
+        else:
+            # Archived runs predate the seven-job scheduler.
+            lines[status_index + 1 :] = ["- 9/9 个每日更新模块执行成功，全部完成"]
     return lines
+
+
+def _preflight_details(stdout, stderr):
+    lines = _read_lines(stdout)
+    plan = {m[1]: m[2] for line in lines if (m := PLAN_LINE_RE.fullmatch(line))
+            and m[1] in ("dwd_source", "etl_source", "pricing_source", "snapshot_date", "biz_date")}
+    checks = preflight_checks("\n".join(lines))
+    if not any(check["status"] == "failed" for check in checks):
+        # Some archived runs only have the one-line exception. Use the same
+        # allowlisted parser as the monitor, never the entire stderr in group chat.
+        for line in _read_lines(stderr, 30):
+            if "Remote source preflight failed:" not in line:
+                continue
+            header, *details = line.split(";")
+            for key, value in re.findall(r"(biz_date|snapshot_date)=(\d{4}-\d\d-\d\d)", header):
+                plan.setdefault(key, value)
+            checks.extend(preflight_checks("\n".join(
+                "[failed] source_preflight " + part.strip().replace(" ", ": ", 1)
+                for part in details
+            )))
+    return plan, checks
+
+
+def _source_issues(rows, missing, plan):
+    """Describe only the failed checks. A skipped consumer is not another missing table."""
+    by_key = {row["key"]: row for row in rows if row["status"] != "success"}
+    listed = set(missing) or set(by_key)
+    problems, skipped = [], []
+    for key, source in SOURCES.items():
+        if key not in listed:
+            continue
+        row = by_key.get(key, {})
+        if row.get("status") == "skipped" or (
+            key == "dws_product_new_product_purchase_advice" and not row
+            and "dws_product_operation_status_daily" in listed
+        ):
+            skipped.append(f"- **未核验** {source.name}，需先取得运营状态。")
+            continue
+        date = row.get("date") or plan.get(source.date_key, "")
+        details = row.get("note")
+        if not details:
+            count = row.get("rows")
+            details = f"有效记录 {count:,} 条" if count is not None else "未通过检查"
+        if key == "limit_price_source_current":
+            # This source checks the current view, without filtering on a source date.
+            date = "当前有效数据"
+        consumers = "、".join(job.label for job in daily_plan.JOBS.values() if key in job.sources)
+        problems.extend([
+            f"- **{source.name}** · {date} · {details}（影响{consumers}）",
+            f"  `{source.qualified_name(plan)}`",
+        ])
+    return [*problems, *skipped]
+
+
+def _job_names(keys):
+    return "、".join(daily_plan.JOBS[key].label for key in keys)
+
+
+def _daily_impact(status, stage, context, plan, checks, errors, exit_code):
+    """Render the scheduler's decision as of this notice, without querying any database."""
+    waiting = status == "waiting"
+    preflight = stage == "source_preflight"
+    outcomes = context["outcomes"]
+    missing = context["missing_sources"]
+    known = bool(missing) or not preflight
+    forecast_only = context.get("forecast_only", False)
+    direct, blocked, continuing = daily_plan.pending_jobs(
+        outcomes, missing, can_continue=context["can_continue"] and known,
+    )
+    completed = [k for k in outcomes if k != "source_preflight" and outcomes[k] in ("success", "reused")]
+    failed = [k for k in outcomes if k != "source_preflight" and outcomes[k] in ("failed", "warning")]
+    if waiting:
+        title = "看板预检未通过，等待自动重试"
+    elif preflight and forecast_only:
+        title = "看板远端数据预检未通过"
+    elif preflight:
+        if not continuing:
+            title = "看板预检未通过，后续任务全部暂停"
+        elif "replenishment" in continuing:
+            title = "看板定价暂停，补货可继续"
+        else:
+            title = "看板补货暂停，产品与库存快照继续更新"
+    elif status == "success":
+        title = "补货数据已跑完"
+    else:
+        title = "看板" + _job_names(failed or [stage]) + "失败"
+        if continuing:
+            title += "，其他任务继续"
+
+    lines = [] if status == "success" else [
+        f"- 业务日 {context['biz_date']} · 快照日 {context['snapshot_date']}"
+    ]
+    if preflight:
+        attempts = f"{context.get('attempts', 1)}/{daily_plan.PREFLIGHT_ATTEMPTS}"
+        if checks:
+            passed = sum(row["status"] == "success" for row in checks)
+            if known and len({r["key"] for r in checks}) == len(checks) and passed:
+                lines.append(f"- 上游预检共 {len(checks)} 项，已通过 {passed} 项。")
+        if waiting:
+            lines.append(f"- 第 {attempts} 次预检未通过，{daily_plan.PREFLIGHT_RETRY_MINUTES} 分钟后自动重试。"
+                         "后续任务尚未启动。")
+        elif not forecast_only:
+            if context["attempts"] == daily_plan.PREFLIGHT_ATTEMPTS:
+                lines.append(f"- 第 {attempts} 次预检仍未通过，本批不再自动重试。")
+            else:
+                lines.append("- 预检提前中断，本批不再自动重试。")
+    elif status == "failed":
+        lines.append(f"- **执行失败** {_job_names(failed or [stage])}（退出码 {exit_code}）")
+        lines.extend(_safe_stage_reason(errors, plan, context))
+
+    if preflight and not known:
+        lines.extend(_safe_stage_reason(errors, plan, context))
+        lines.append("- 预检结果不完整，无法确认全部缺表及影响范围。请核对预检日志和数据库连接。")
+    issues = _source_issues(checks, missing, {**plan, **context})
+    if issues:
+        lines.extend(["", "#### 上游数据缺口", *issues])
+
+    if waiting and not known:
+        return title, lines
+    heading = "本批任务安排"
+    if waiting:
+        heading = "若重试后仍缺这些数据"
+    elif forecast_only:
+        heading = "按每日调度依赖评估"
+    lines.extend(["", "#### " + heading])
+    if completed:
+        lines.append(f"- **已完成** {_job_names(completed)}")
+    if "replenishment" in completed and status == "failed":
+        lines.append("- 补货明细已发布，可以查看和导出。")
+    if continuing:
+        names = _job_names(continuing)
+        if continuing == ["dashboard"]:
+            names += "（产品表现、补货建议、FBA 库存、Listing 价格）"
+        action = "可执行" if waiting or forecast_only else "继续执行"
+        lines.append(f"- **{action}** {names}")
+    if direct:
+        action = "将直接受阻" if waiting else "直接受阻"
+        lines.append(f"- **{action}** {_job_names(direct)}")
+    if blocked:
+        label = "连带暂停" if direct else "不再执行"
+        lines.append(f"- **{label}** {_job_names(blocked)}")
+    if not waiting:
+        if forecast_only:
+            lines.extend(["", "以上为依赖判断，实际进度请按批次号查看运行监控。"])
+        elif preflight and known:
+            lines.extend(["", "上游补齐后，请确认本批已结束，再按批次号续跑。"])
+        elif status == "failed" and not preflight:
+            lines.extend(["", "请按批次号核对失败步骤和已完成的任务，再决定续跑范围。"])
+    return title, lines
+
+
+def _safe_stage_reason(errors, schemas, context):
+    """Keep database credentials, raw SQL and host paths out of scheduled alerts."""
+    text = "\n".join(errors)
+    role = re.search(r"(\d{4}-\d\d-\d\d) 本批销售角色源缺少周期 \[([0-9, ]{1,20})\]", text)
+    if role:
+        days = "、".join(f"{d.strip()}天" for d in role[2].split(","))
+        return [f"- `dws_datasync.dws_标签表汇总` {role[1]} 缺少 {days} 的销售角色。"]
+    empty = re.search(r"\b(restock_snapshot|inventory_snapshot|listing_price_snapshot|limit_price_snapshot) "
+                      r"source returned 0 rows", text)
+    if empty:
+        key = "limit_price_source_current" if empty[1] == "limit_price_snapshot" else empty[1] + "_source"
+        source = SOURCES[key]
+        return [f"- {source.name} `{source.qualified_name(schemas)}` 本次读取到 0 条有效记录。"]
+    if "product_performance_daily biz_date=" in text and "has 0 rows" in text:
+        source = SOURCES["product_performance_daily_source"]
+        return [f"- {context['biz_date']} 产品表现结果为 0 条，请核对 `{source.qualified_name(schemas)}`。"]
+    if "Lost connection to MySQL server" in text or "(2013," in text or "(2006," in text:
+        return ["- 数据库连接中断，请核对该步骤是否已提交。"]
+    if "disk budget insufficient" in text:
+        return ["- 数据库磁盘可用空间不足。"]
+    if "daily ETL lock" in text:
+        return ["- 每日 ETL 运行锁异常。"]
+    if "Business result validation failed" in text:
+        return ["- 业务结果校验未通过，请按批次核对输出表和预期日期。"]
+    if "重复销售角色" in text:
+        return ["- 补货销售角色存在重复记录，请核对上游销售链接及周期。"]
+    if "销售日表整日缺报" in text:
+        return ["- 销售日表存在整日缺报，补货结果未覆盖。"]
+    if "shared product input is missing" in text:
+        return ["- 共享产品数据与本批不匹配，请重新核验公共快照。"]
+    return []
 
 
 def _stage_label(stage: str) -> str:
@@ -809,11 +1007,13 @@ def build_markdown(
     stockout_stderr: Path | None = None,
     pricing_stdout: Path | None = None,
     pricing_stderr: Path | None = None,
+    product_history_stderr: Path | None = None,
     return_strategy_stdout: Path | None = None,
     return_strategy_stderr: Path | None = None,
     label_analysis_stdout: Path | None = None,
     label_analysis_stderr: Path | None = None,
     error_message: str = "",
+    daily_context: dict | None = None,
 ) -> str:
     preflight_stdout = preflight_stdout or project_root / "logs" / "source-preflight-not-created.log"
     preflight_stderr = preflight_stderr or project_root / "logs" / "source-preflight-not-created.err.log"
@@ -852,9 +1052,36 @@ def build_markdown(
         dashboard_detail.get("snapshot_date"), replenishment_detail.get("snapshot_date"), preflight_detail.get("snapshot_date")
     )
 
+    impact = []
+    if stage != "all" and (daily_context or stage == "source_preflight"):
+        plan, checks = _preflight_details(preflight_stdout, preflight_stderr)
+        if not daily_context and any(r["status"] == "failed" and r["date"] for r in checks):
+            # Without scheduler evidence (e.g. a historical log preview), never
+            # claim that an eligible step started or that three attempts ran.
+            daily_context = {
+                "forecast_only": True, "can_continue": True, "outcomes": {},
+                "missing_sources": [c["key"] for c in checks if c["status"] != "success"],
+                "biz_date": plan.get("biz_date", biz_date),
+                "snapshot_date": plan.get("snapshot_date", snapshot_date),
+            }
+    if daily_context and stage != "all":
+        failed_log = {
+            "source_preflight": preflight_stderr, "dashboard": dashboard_stderr,
+            "replenishment": replenishment_stderr, "replenishment_tracking": tracking_stderr,
+            "product_history": product_history_stderr, "sales_role": sales_role_stderr, "pricing": pricing_stderr,
+        }.get(stage)
+        title, impact = _daily_impact(status, stage, daily_context, plan,
+                                      checks, _read_lines(failed_log, 30), exit_code)
+        if status == "failed" and daily_context["can_continue"]:
+            icon = "⚠️"
     lines = [f"### {icon} {title}", "", f"- 运行批次：{run_stamp}"]
 
-    if replenishment_ready:
+    if daily_context:
+        biz_date = daily_context["biz_date"]
+        snapshot_date = daily_context["snapshot_date"]
+    if impact and not replenishment_ready:
+        lines.extend(impact)
+    elif replenishment_ready:
         result_count = _business_result_count(replenishment_detail, 'replenishment_business_result')
         lines.extend([
             "", f"- 业务日期：{biz_date or '见补货页面'}",
@@ -862,10 +1089,13 @@ def build_markdown(
             f"- 补货结果：{_format_number(result_count)} 条" if result_count else "- 补货结果：已完成，条数见补货页面。",
             "- 国家维度补货明细：已完成。",
             "- 补货主数据已更新，可以查看和导出。",
-            ("- 补货主数据已发布，部分上游预检未通过。其他步骤请查看 ETL 运行监控。"
-             if any(line.startswith("[failed] source_preflight ") for line in _read_lines(preflight_stdout))
-             else "- 补货追踪及其他启用的后续步骤继续执行，全部结束后另行通知。"),
         ])
+        if impact:
+            lines.extend(impact)
+        elif any(line.startswith("[failed] source_preflight ") for line in _read_lines(preflight_stdout)):
+            lines.append("- 补货主数据已发布，部分上游预检未通过。其他步骤请查看 ETL 运行监控。")
+        else:
+            lines.append("- 补货追踪及其他启用的后续步骤继续执行，全部结束后另行通知。")
     elif is_success:
         lines.extend(
             [
@@ -889,6 +1119,7 @@ def build_markdown(
                     tracking_stderr,
                     return_goods_stdout,
                     return_goods_stderr,
+                    outcomes=daily_context["outcomes"] if daily_context else None,
                 ),
             ]
         )
@@ -1075,6 +1306,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stockout-stderr", type=Path)
     parser.add_argument("--pricing-stdout", type=Path)
     parser.add_argument("--pricing-stderr", type=Path)
+    parser.add_argument("--product-history-stderr", type=Path)
+    parser.add_argument("--daily-context", type=json.loads)
     parser.add_argument("--return-strategy-stdout", type=Path)
     parser.add_argument("--return-strategy-stderr", type=Path)
     parser.add_argument("--label-analysis-stdout", type=Path)
@@ -1110,6 +1343,8 @@ def main() -> int:
         stockout_stderr=args.stockout_stderr,
         pricing_stdout=args.pricing_stdout,
         pricing_stderr=args.pricing_stderr,
+        product_history_stderr=args.product_history_stderr,
+        daily_context=args.daily_context,
         return_strategy_stdout=args.return_strategy_stdout,
         return_strategy_stderr=args.return_strategy_stderr,
         label_analysis_stdout=args.label_analysis_stdout,
