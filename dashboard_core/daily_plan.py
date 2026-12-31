@@ -42,6 +42,14 @@ JOBS = {
 }
 # Stable unit codes, shared by the ETL event producer and read-only monitor.
 REPLENISHMENT_UNITS = {
+    "listing_basic_sync": "同步商品基础信息", "order_profit_source_sync": "同步订单毛利",
+    "check_daily_snapshots": "核对库存快照", "product_periods": "汇总销量、毛利和可售天数",
+    "salable_days_stat": "计算可售天数", "self_asin_sync": "同步自营 ASIN",
+    "disabled_store_sync": "同步区域禁补", "clearance_list_sync": "同步清货名单",
+    "fba_shipment_sync": "同步 FBA 发货", "supplier_moq_sync": "同步供应商起订量",
+    "oversea_inventory_sync": "同步海外仓库存", "trial_advice": "读取新品建议",
+    "country_metrics": "统计各国家表现", "country_price": "匹配国家价格",
+    "validate": "核验补货明细", "moq_gating": "校验最小起订量",
     "candidate_keys": "汇总候选商品", "candidate_asins": "归集候选 ASIN",
     "follow_listing_asins": "核对跟卖链接", "sku_asin_metrics": "汇总 ASIN 表现",
     "sku_metrics": "计算 SKU 表现", "asin_origin_sales_fallback": "核对主销销量",

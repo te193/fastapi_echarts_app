@@ -50,6 +50,7 @@ from (
     from etl_datasync_test.dashboard_pur_plan_replenish_data r
     left join etl_datasync_test.dashboard_replenishment_supplier_moq_sync m
            on m.snapshot_date = r.cur_date
+          and m.sku = r.max_sku
           and binary m.sku = binary r.max_sku
     where r.cur_date = %(snapshot_date)s
 ) base

@@ -31,6 +31,16 @@
           </div>
           <div id="runSteps"></div>
           <p class="etl-hint">时间轴按任务实际开始时间和耗时绘制。近期平均取本批之前最多 7 次成功执行，复用的步骤不计入。</p>
+          <details id="queryTimes" class="etl-queries" hidden>
+            <summary>补货 SQL 耗时<span id="queryHighlight"></span></summary>
+            <p class="etl-hint">按执行耗时排序，运行中和失败的语句优先展示。并行任务的耗时有重叠，批量写入按一次调用统计。</p>
+            <div class="etl-query-list" role="region" aria-label="补货 SQL 耗时明细" tabindex="0">
+              <table>
+                <thead><tr><th scope="col">任务 / 开始时间</th><th scope="col">状态</th><th scope="col">耗时</th></tr></thead>
+                <tbody id="queryRows"></tbody>
+              </table>
+            </div>
+          </details>
         </section>
         <section class="etl-card">
           <div class="etl-section-title"><h2>群通知</h2><span>钉钉</span></div>

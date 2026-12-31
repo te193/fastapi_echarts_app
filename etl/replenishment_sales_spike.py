@@ -402,23 +402,55 @@ def refresh_replenishment_sales_spike_flags(
                 }
             )
 
-        cursor.executemany(
-            f"""
-            update {result_table}
-            set sales_spike_status = %(sales_spike_status)s,
-                sales_spike_flag = %(sales_spike_flag)s,
-                sales_spike_date = %(sales_spike_date)s,
-                sales_spike_qty = %(sales_spike_qty)s,
-                sales_spike_baseline = %(sales_spike_baseline)s,
-                sales_spike_score = %(sales_spike_score)s,
-                sales_spike_reason = %(sales_spike_reason)s
-            where cur_date = %(snapshot_date)s
-              and country_category = %(country_category)s
-              and binary max_asin = binary %(max_asin)s
-            """,
-            update_params,
-        )
-        affected_rows = max(cursor.rowcount, 0)
+        affected_rows = _write_spike_flags(cursor, result_table, snapshot_date, update_params)
     if commit:
         conn.commit()
     return affected_rows
+
+
+def _write_spike_flags(cursor, result_table, snapshot_date, flags):
+    """Use the snapshot transaction. No permanent DDL or per-ASIN table scans."""
+    drop = "drop temporary table if exists tmp_repl_spike_flags"
+    cursor.execute(drop, None)
+    # Inherit the exact column types and region collation. ASIN equality is
+    # byte-for-byte (including case and trailing spaces), as in the old UPDATE.
+    cursor.execute(f"""
+        create temporary table tmp_repl_spike_flags (
+            primary key (country_category, asin_key)
+        ) engine=InnoDB as
+        select country_category, cast(max_asin as binary) as asin_key,
+               sales_spike_status, sales_spike_flag, sales_spike_date, sales_spike_qty,
+               sales_spike_baseline, sales_spike_score, sales_spike_reason
+        from {result_table} where 1=0
+    """, None)
+    try:
+        # The last flag wins for collating-equivalent region names, just as
+        # with the ordered list of individual updates.
+        cursor.executemany("""
+            replace into tmp_repl_spike_flags (
+                country_category, asin_key, sales_spike_status, sales_spike_flag,
+                sales_spike_date, sales_spike_qty, sales_spike_baseline,
+                sales_spike_score, sales_spike_reason
+            ) values (
+                %(country_category)s, %(max_asin)s, %(sales_spike_status)s, %(sales_spike_flag)s,
+                %(sales_spike_date)s, %(sales_spike_qty)s, %(sales_spike_baseline)s,
+                %(sales_spike_score)s, %(sales_spike_reason)s
+            )
+        """, flags)
+        cursor.execute(f"""
+            update {result_table} r
+            inner join tmp_repl_spike_flags f
+                    on f.country_category = r.country_category
+                   and f.asin_key = binary r.max_asin
+            set r.sales_spike_status = f.sales_spike_status,
+                r.sales_spike_flag = f.sales_spike_flag,
+                r.sales_spike_date = f.sales_spike_date,
+                r.sales_spike_qty = f.sales_spike_qty,
+                r.sales_spike_baseline = f.sales_spike_baseline,
+                r.sales_spike_score = f.sales_spike_score,
+                r.sales_spike_reason = f.sales_spike_reason
+            where r.cur_date = %s
+        """, (snapshot_date,))
+        return max(cursor.rowcount, 0)
+    finally:
+        cursor.execute(drop, None)

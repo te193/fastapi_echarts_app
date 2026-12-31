@@ -6,6 +6,8 @@ import os
 import re
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
@@ -18,6 +20,7 @@ from dashboard_core.replenishment_inputs import SELECT_CLEARANCE_SYNC_SQL, SELEC
 from etl.replenishment_queries import (
     BUILD_COUNTRY_METRICS_SQL, CREATE_COUNTRY_LISTING_PRICE_SQL, CREATE_REPLENISHMENT_RESULT_SQL,
     DELETE_COUNTRY_METRICS_SQL, DROP_COUNTRY_LISTING_PRICE_SQL, INSERT_COUNTRY_LISTING_PRICE_SQL,
+    CREATE_PERIODS_SQL, PERIODS_TABLE, PREPARED_RESULT_SQL, PREPARED_SALABLE_SQL,
     INSERT_SALABLE_DAYS_SQL, MOQ_GATING_SQL, REPLENISHMENT_RESULT_SQL, SELECT_FBA_SHIPMENT_SYNC_SQL,
     SELECT_LISTING_BASIC_SYNC_SQL, SELECT_ORDER_PROFIT_SOURCE_SYNC_SQL, UPDATE_COUNTRY_METRICS_LISTING_PRICE_SQL,
 )
@@ -44,6 +47,7 @@ from etl.dashboard_daily_update import (
     parse_day,
     render_sql,
 )
+from etl.replenishment_timing import observe_sql, set_unit
 from etl.replenishment_sales_spike import (
     SpikeConfigurationError,
     refresh_replenishment_sales_spike_flags,
@@ -230,6 +234,7 @@ create table if not exists etl_datasync_test.dashboard_replenishment_listing_bas
     synced_at datetime not null default current_timestamp,
     primary key (country_category, seller_name_new, seller_sku),
     key idx_repl_listing_sku (seller_sku),
+    key idx_repl_listing_asin (country_category, max_asin),
     key idx_repl_listing_owner (principal, sales_team_1)
 ) engine=InnoDB default charset=utf8mb4;
 """
@@ -534,6 +539,7 @@ STEPS = {
         SELECT_LISTING_BASIC_SYNC_SQL,
         "etl_datasync_test.dashboard_replenishment_listing_basic_sync",
         LISTING_BASIC_COLUMNS,
+        projection_keys=("country_category", "seller_name_new", "seller_sku"),
     ),
     "self_asin_sync": SourceLoadStep(
         "self_asin_sync",
@@ -569,6 +575,7 @@ STEPS = {
         SELECT_ORDER_PROFIT_SOURCE_SYNC_SQL,
         "etl_datasync_test.dashboard_replenishment_order_profit_source",
         ORDER_PROFIT_SOURCE_COLUMNS,
+        projection_keys=("seller_name_new", "seller_sku_adj", "country_category"),
     ),
     "supplier_moq_sync": SourceLoadStep(
         "supplier_moq_sync",
@@ -699,8 +706,10 @@ def replenishment_work_index_statements(temporary_name: str, schemas: SchemaConf
     ]
 
 
-def build_replenishment_result_statements(schemas: SchemaConfig) -> list[str]:
-    statements = split_sql_statements(REPLENISHMENT_RESULT_SQL)
+def build_replenishment_result_statements(
+    schemas: SchemaConfig, result_sql: str = REPLENISHMENT_RESULT_SQL,
+) -> list[str]:
+    statements = split_sql_statements(result_sql)
     expanded: list[str] = []
     for statement in statements:
         drop_match = re.fullmatch(r"drop\s+temporary\s+table\s+if\s+exists\s+(\w+)", statement, re.IGNORECASE)
@@ -776,6 +785,18 @@ def ensure_tables(conn, schemas: SchemaConfig) -> None:
 
 
 def ensure_replenishment_columns(cursor, schemas: SchemaConfig) -> None:
+    # Both joins look up *all* stores for the same regional ASIN. The
+    # existing primary key starts with region but then requires a store.
+    cursor.execute("""
+        select 1 from information_schema.statistics
+        where table_schema = %s and table_name = 'dashboard_replenishment_listing_basic_sync'
+          and index_name = 'idx_repl_listing_asin' limit 1
+    """, (schemas.target_schema,))
+    if not cursor.fetchone():
+        cursor.execute(f"""
+            alter table `{schemas.target_schema}`.dashboard_replenishment_listing_basic_sync
+            add key idx_repl_listing_asin (country_category, max_asin)
+        """)
     # A store may now have several disabled regions. Old keys must be reloaded
     # from the source before calculating, never expanded to cover every region.
     cursor.execute("""
@@ -1229,6 +1250,8 @@ def _country_metrics_in_transaction(conn, schemas, params):
     rows = None
     with conn.cursor() as cursor:
         for statement in STEPS["country_metrics"].statements:
+            set_unit("countries" if statement in (DELETE_COUNTRY_METRICS_SQL, BUILD_COUNTRY_METRICS_SQL)
+                     else "country_price")
             cursor.execute(render_replenishment_sql(statement, schemas), params)
             if statement == BUILD_COUNTRY_METRICS_SQL:
                 rows = cursor.rowcount
@@ -1239,6 +1262,7 @@ def _country_metrics_in_transaction(conn, schemas, params):
 
 def _progress(unit, done=None, total=None):
     """Only opcodes and completed statement counts, never SQL or input values."""
+    set_unit(unit)
     if unit not in REPLENISHMENT_UNITS or not os.getenv("DASHBOARD_RUN_STAMP"):
         return
     event = {"stage": "replenishment_stage", "step": unit}
@@ -1254,7 +1278,8 @@ def _work_unit(statement):
 
 
 def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, params: dict[str, object],
-                     *, trial_advice=(), regular_source=None, legacy_regular=False) -> None:
+                     *, trial_advice=(), regular_source=None, legacy_regular=False,
+                     prepared_periods=False) -> None:
     if step.name == "check_daily_snapshots":
         check_daily_snapshots(conn, schemas, params)
         return
@@ -1276,11 +1301,14 @@ def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, param
                 if check.fetchone():
                     raise RuntimeError("禁补名单仍为旧版整店配置，请先运行 disabled_store_sync")
         with conn.cursor() as cursor:
-            statements = (
-                build_replenishment_result_statements(schemas)
-                if step.name == "replenishment_result"
-                else [render_replenishment_sql(statement, schemas) for statement in step.statements]
-            )
+            if step.name == "replenishment_result":
+                statements = (build_replenishment_result_statements(schemas, PREPARED_RESULT_SQL)
+                              if prepared_periods else build_replenishment_result_statements(schemas))
+            else:
+                sql = step.statements
+                if step.name == "salable_days_stat" and prepared_periods:
+                    sql = (DELETE_SALABLE_DAYS_SQL, PREPARED_SALABLE_SQL)
+                statements = [render_replenishment_sql(statement, schemas) for statement in sql]
             for index, statement in enumerate(statements):
                 if step.name == "replenishment_result":
                     _progress(_work_unit(statement), index, len(statements))
@@ -1323,6 +1351,7 @@ def execute_sql_step(conn, schemas: SchemaConfig, step: ReplenishmentStep, param
                 print(f"[success] sales_spike_refresh: affected_rows={spike_rows}")
             except SpikeConfigurationError as exc:
                 print(f"[warning] sales_spike_refresh skipped: {exc}", file=sys.stderr)
+            _progress("validate")
             written = validate_replenishment_result(conn, schemas, params)
             if regular_count is not None and written != regular_count:
                 raise RuntimeError(f"补货快照行数已变化，应有 {regular_count} 行，实际 {written} 行")
@@ -1488,6 +1517,47 @@ def print_plan(step_names: list[str], params: dict[str, object], schemas: Schema
     print(f"  steps           : {', '.join(step_names)}")
 
 
+_INDEPENDENT_SOURCES = ("listing_basic_sync", "order_profit_source_sync")
+
+
+def _sync_input(name, schemas, params, batch_size):
+    # Never share a cursor, transaction or streaming connection across workers.
+    with closing(connect_target()) as target, closing(connect_source()) as source:
+        observe_sql(target, "local")
+        observe_sql(source, "remote")
+        _progress(name)
+        execute_source_load_step(target, source, schemas, STEPS[name], params, batch_size)
+
+
+def _prepare_periods(conn, schemas, params):
+    # All regional keys are needed: a follower can be absent on the candidate
+    # day. Candidate selection and the additional listing links are applied later.
+    _progress("product_periods")
+    with conn.cursor() as cursor:
+        cursor.execute(f"drop temporary table if exists {PERIODS_TABLE}")
+        cursor.execute(render_replenishment_sql(CREATE_PERIODS_SQL, schemas), params)
+    conn.commit()  # Only the session-local rollup. Release reads before waiting.
+
+
+def _prepare_full_inputs(conn, schemas, params, batch_size, *, parallel):
+    """Only overlap disjoint source projections and the local product read."""
+    _progress("check_daily_snapshots")
+    check_daily_snapshots(conn, schemas, params)
+    if not parallel:
+        for name in _INDEPENDENT_SOURCES:
+            _sync_input(name, schemas, params, batch_size)
+        _prepare_periods(conn, schemas, params)
+        return
+    # Exiting the pool waits for both workers even on error. No downstream
+    # calculation or publication can start until all three inputs succeeded.
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="replenishment") as pool:
+        workers = [pool.submit(_sync_input, name, schemas, params, batch_size)
+                   for name in _INDEPENDENT_SOURCES]
+        _prepare_periods(conn, schemas, params)
+        for worker in workers:
+            worker.result()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run replenishment local ETL setup.")
     parser.add_argument("--biz-date", help="Business date, format YYYY-MM-DD. Default: yesterday.")
@@ -1517,16 +1587,29 @@ def main() -> None:
     conn = connect_target()
     needs_source = any(isinstance(STEPS[name], SourceLoadStep) or name in
                        {"oversea_inventory_sync", "replenishment_result"} for name in step_names)
-    source_conn = connect_source() if needs_source else None
+    source_conn = None
     try:
         if not args.skip_ddl:
             ensure_tables(conn, schemas)
             print("[success] ensure_tables")
+        observe_sql(conn, "local")
+        # Explicit --steps requests keep their order and are self-contained.
+        full = args.steps == "all"
+        if full:
+            _prepare_full_inputs(conn, schemas, params, args.batch_size,
+                                 parallel=os.getenv("DASHBOARD_REPLENISHMENT_PARALLEL_INPUTS", "1") == "1")
+            step_names = [name for name in step_names
+                          if name not in (*_INDEPENDENT_SOURCES, "check_daily_snapshots")]
+        if needs_source:
+            source_conn = connect_source()
+            observe_sql(source_conn, "remote")
+        prepared = {"prepared_periods": True} if full else {}
         for step_name in step_names:
             # Standalone maintenance is still supported. Result generation publishes all three.
             if step_name in ("moq_gating", "country_metrics") and "replenishment_result" in step_names:
                 continue
             step = STEPS[step_name]
+            _progress("trial_advice" if step_name == "replenishment_result" else step_name)
             if step_name == "oversea_inventory_sync":
                 sync_oversea_inventory(conn, source_conn, schemas, params)
             elif isinstance(step, SourceLoadStep):
@@ -1541,10 +1624,11 @@ def main() -> None:
                     source_conn, params["biz_date"], require_coverage=bool(os.getenv("DASHBOARD_RUN_STAMP"))
                 )
                 execute_sql_step(conn, schemas, step, params, trial_advice=trial_advice,
-                                 regular_source=source_conn, legacy_regular=args.legacy_regular)
+                                 regular_source=source_conn, legacy_regular=args.legacy_regular, **prepared)
             else:
-                execute_sql_step(conn, schemas, step, params)
+                execute_sql_step(conn, schemas, step, params, **prepared)
     finally:
+        set_unit(None)
         if source_conn is not None:
             source_conn.close()
         conn.close()

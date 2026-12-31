@@ -65,6 +65,8 @@ class SourceLoadStep:
     source_select_statement: str
     target_table: str
     target_columns: tuple[str, ...]
+    # Opt-in only for complete projections with a non-null, unique key.
+    projection_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3739,6 +3741,14 @@ def execute_source_load_step(
                     print(
                         f"[info] {step.name} refreshed dates: "
                         + _format_date_ranges(changed_dates)
+                    )
+            elif step.projection_keys:
+                from etl.projected_source_delta import sync_projection
+                with source_conn.cursor() as source_cursor, target_conn.cursor() as target_cursor:
+                    affected_rows = sync_projection(
+                        source_cursor, target_cursor, query=source_sql, params=params,
+                        table=render_sql(step.target_table, schemas), columns=step.target_columns,
+                        keys=step.projection_keys, batch_size=batch_size,
                     )
             else:
                 with source_conn.cursor() as source_cursor, target_conn.cursor() as target_cursor:

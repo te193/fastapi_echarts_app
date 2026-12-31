@@ -77,6 +77,28 @@
           escape(duration(step.avg)) + '</span></div>';
       }).join("");
   }
+  function showQueryTimes(run) {
+    const panel = byId("queryTimes");
+    const rows = run.query_timings || [];
+    panel.hidden = !rows.length;
+    if (!rows.length) return;
+    if (panel.dataset.stamp !== run.run_stamp) panel.open = false;
+    panel.dataset.stamp = run.run_stamp;
+    const elapsed = ms => ms < 1000 ? (ms === 0 ? "< 1 毫秒" : ms + " 毫秒") :
+      (ms < 60000 ? (ms / 1000).toFixed(2) + " 秒" : duration(ms / 1000));
+    const running = rows.filter(item => item.status === "running");
+    const failed = rows.filter(item => item.status === "failed");
+    const slowest = rows.reduce((a, b) => a.ms >= b.ms ? a : b);
+    const main = running[0] || failed[0] || slowest;
+    const summary = running.length ? running.length + " 条执行中" :
+      (failed.length ? failed.length + " 条执行失败" : "最耗时");
+    byId("queryHighlight").textContent = summary + " · " + main.label + " · " + elapsed(main.ms);
+    byId("queryRows").innerHTML = rows.map(item =>
+      '<tr><td><b>' + escape(item.label) + '</b><small>' + escape(time(item.started_at)) +
+      ' · ' + escape(item.side) + ' · ' + escape(item.operation) + '</small></td><td>' +
+      badge(item.status) + '</td><td>' + escape(elapsed(item.ms)) + '</td></tr>'
+    ).join("");
+  }
   function showSources(run) {
     const count = run.checks.filter(s => s.status === "success").length;
     byId("sourceCount").textContent = run.checks.length ? count + " / " + run.checks.length + " 就绪" : "无记录";
@@ -139,6 +161,7 @@
       const run = data.run;
       showOverview(run);
       showSteps(run);
+      showQueryTimes(run);
       showSources(run);
       showHistory(data);
       byId("runVersion").textContent = "看板版本 " + data.release.slice(0, 8) +

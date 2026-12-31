@@ -139,10 +139,13 @@ from (
                 ',',
                 1
             ) as inventory_seller_name_copy
-        from dwd_datasync.lx_storage_inventory_details
-        where nullif(sku, '') is not null
-          and nullif(msku, '') is not null
-          and nullif(store_name, '') is not null
+        from (
+            select distinct sku, msku, store_name
+            from dwd_datasync.lx_storage_inventory_details
+            where nullif(sku, '') is not null
+              and nullif(msku, '') is not null
+              and nullif(store_name, '') is not null
+        ) inventory_links
         group by sku, msku, substring_index(store_name, '-', 1)
     ) inv_store
            on inv_store.sku = sml.local_sku

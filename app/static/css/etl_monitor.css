@@ -130,3 +130,17 @@ body[data-page="etl_monitor"] { min-width: 0; }
   .etl-head .theme-stage { --switch-scale: .11; }
 }
 .etl-omission { color: var(--muted); font-size: 12px; margin: 3px 0; }
+.etl-queries { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.etl-queries summary { cursor: pointer; font-weight: 650; color: var(--brand); }
+.etl-queries summary span { display: inline-block; margin-left: 12px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.etl-query-list { max-height: 350px; overflow: auto; margin-top: 10px; }
+.etl-query-list table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+.etl-query-list th, .etl-query-list td { padding: 8px; border-bottom: 1px solid var(--line); }
+.etl-query-list th { position: sticky; top: 0; background: var(--panel-solid); color: var(--muted); }
+.etl-query-list small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.etl-query-list :is(th, td):last-child { text-align: right; white-space: nowrap; }
+@media (max-width: 650px) {
+  .etl-queries summary span { display: block; margin: 5px 0 0; }
+  .etl-query-list th, .etl-query-list td { padding: 7px 2px; font-size: 12px; }
+  .etl-query-list small { font-size: 11px; }
+}

@@ -11,6 +11,25 @@ def _load(name):
     return (_SQL / f"{name}.sql").read_text(encoding="utf-8")
 
 
+# Each positive-stock date counts once across marketplaces. Build the same
+# SQL inline for independent maintenance and once per connection for full runs.
+PRODUCT_PERIODS_SQL = _load("product_periods").strip()
+PERIODS_TABLE = "tmp_repl_periods"
+CREATE_PERIODS_SQL = f"""
+create temporary table {PERIODS_TABLE}
+    (primary key (country_category, seller_name_new, seller_sku_adj))
+    engine=InnoDB as
+{PRODUCT_PERIODS_SQL}
+"""
+
+
+def _with_periods(sql, *, prepared=False):
+    if sql.count("__PRODUCT_PERIODS__") != 1:
+        raise ValueError("Expected exactly one product period source")
+    source = PERIODS_TABLE if prepared else f"(\n{PRODUCT_PERIODS_SQL}\n)"
+    return sql.replace("__PRODUCT_PERIODS__", source)
+
+
 def _result():
     sql = _load("result")
     bindings = {
@@ -26,11 +45,15 @@ def _result():
 
 
 # Materialize all permanent work tables before replacing the old snapshot.
-REPLENISHMENT_RESULT_SQL = _result()
+_RESULT = _result()
+REPLENISHMENT_RESULT_SQL = _with_periods(_RESULT)
+PREPARED_RESULT_SQL = _with_periods(_RESULT, prepared=True)
 SELECT_LISTING_BASIC_SYNC_SQL = _load("select_listing_basic_sync")
 SELECT_ORDER_PROFIT_SOURCE_SYNC_SQL = _load("select_order_profit_source_sync")
 SELECT_FBA_SHIPMENT_SYNC_SQL = _load("select_fba_shipment_sync")
-INSERT_SALABLE_DAYS_SQL = _load("insert_salable_days")
+_SALABLE = _load("insert_salable_days")
+INSERT_SALABLE_DAYS_SQL = _with_periods(_SALABLE)
+PREPARED_SALABLE_SQL = _with_periods(_SALABLE, prepared=True)
 CREATE_REPLENISHMENT_RESULT_SQL = _load("create_replenishment_result")
 
 # Materialize the decision set before updating the same table. Persistent
@@ -78,12 +101,15 @@ group by country_category, seller_name_new, country, seller_sku
 
 BUILD_COUNTRY_METRICS_SQL = _load("build_country_metrics")
 
+# The ordinary equality permits a complete primary-key probe. Keep the byte
+# check too, since the collation can equate distinct listing identifiers.
 UPDATE_COUNTRY_METRICS_LISTING_PRICE_SQL = """
 update etl_datasync_test.dashboard_replenishment_country_metrics m
 left join tmp_replenishment_country_listing_price lp
        on lp.country_category = m.country_category
       and lp.seller_name_new = m.seller_name_new
       and lp.country = m.country
+      and lp.seller_sku = m.seller_sku_adj
       and binary lp.seller_sku = binary m.seller_sku_adj
 set m.listing_price = lp.price
 where m.snapshot_date = %(snapshot_date)s

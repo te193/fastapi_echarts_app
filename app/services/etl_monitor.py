@@ -159,6 +159,46 @@ def _progress(data):
                 total=number(data.get("total")))
 
 
+def _query_timings(folder, stamp, state, now):
+    """Project a bounded log tail. Only approved labels and numeric evidence leave the server."""
+    operations = {"select": "查询", "insert": "写入", "replace": "替换", "delete": "删除",
+                  "update": "更新", "create": "创建表或索引", "drop": "清理工作表",
+                  "alter": "调整表结构", "other": "执行"}
+    sides = {"local": "本地", "remote": "远端"}
+    records = {}
+    for line in _file(folder / f"etl_replenishment_run_{stamp}.log").splitlines():
+        if not line.startswith("{") or "replenishment_timing" not in line or len(line) > 512:
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(row, dict) or row.get("stage") != "replenishment_timing":
+            continue
+        seq, start = row.get("id"), row.get("started_ms")
+        if not (type(seq) is int and 0 < seq < 10**9 and type(start) is int and 0 < start < 10**13):
+            continue
+        name = REPLENISHMENT_UNITS.get(str(row.get("step")))
+        action = operations.get(str(row.get("op")))
+        side = sides.get(str(row.get("side")))
+        status = row.get("status")
+        if not (name and action and side and status in ("running", "success", "failed")):
+            continue
+        if status == "running":
+            if state != "running":
+                continue  # A stopped process cannot still be executing this statement.
+            ms = max(0, int(now.timestamp() * 1000) - start)
+        else:
+            ms = row.get("elapsed_ms")
+            if type(ms) is not int or not 0 <= ms <= 10**12:
+                continue
+        if row.get("batch") is True:
+            action = "批量" + action
+        records[seq] = dict(id=seq, label=name, operation=action, side=side, status=status,
+                            started_at=datetime.fromtimestamp(start / 1000, ZONE).isoformat(), ms=ms)
+    return sorted(records.values(), key=lambda r: (r["status"] == "success", -r["ms"], r["id"]))
+
+
 def _published_rows(folder, stamp, day, checkpoint):
     """Keep the count tied to this run, even if that day has since been republished."""
     batch = checkpoint.get("publication")
@@ -254,7 +294,7 @@ class Monitor:
         if not isinstance(blocked, dict):
             blocked = {}
         active = status in ("running", "stale")
-        issues, timeline = [], []
+        issues, timeline, query_timings = [], [], []
         live = progress.get("steps") or {}
         if not isinstance(live, dict):
             live = {}
@@ -283,6 +323,8 @@ class Monitor:
             why = [JOBS[n].label if n in JOBS else SOURCES[n][0] for n in reasons
                    if isinstance(n, str) and (n in JOBS or n in SOURCES)]
             business = detail.get("business_progress") or {}
+            if key == "replenishment" and state in ("running", "success", "failed", "stale"):
+                query_timings = _query_timings(self.folder, stamp, state, now)
             if key == "replenishment" and state in ("success", "reused"):
                 rows = _published_rows(self.folder, stamp, dates["snapshot_date"], checkpoint)
                 label = "已复用补货明细" if state == "reused" else "已发布补货明细"
@@ -310,6 +352,7 @@ class Monitor:
         result["run"] = dict(run_stamp=stamp, status=status, started_at=_iso(row.get("started_at")),
             finished_at=_iso(row.get("finished_at")), seconds=elapsed, issues=issues, checks=checks,
             heartbeat=_iso(progress.get("observer_heartbeat_at_utc")), timeline=timeline,
+            query_timings=query_timings,
             resumed_from=origin if STAMP.fullmatch(str(origin)) else None,
             release=release if re.fullmatch(r"[0-9a-f]{20}|dev", str(release)) else None,
             recovery_check=bool(active and isinstance(recovery, dict) and recovery.get("status") == "running"),
