@@ -2,20 +2,20 @@
 
 Configuration (environment): DASHBOARD_PROGRESS_DIR; DASHBOARD_OBSERVE_INTERVAL_SECONDS
 (10); DASHBOARD_NO_PROGRESS_WARN_SECONDS (900); DASHBOARD_WARNING_INTERVAL_SECONDS
-(300); DASHBOARD_DISK_WARN_GIB (24); DASHBOARD_DISK_STAGE_MIN_GIB (16);
+(300); DASHBOARD_DISK_WARN_GIB (60); DASHBOARD_DISK_STAGE_MIN_GIB (16);
 DASHBOARD_DISK_EXPECTED_PEAK_GIB (unset means unknown). Warnings do not enforce
 these budgets: existing guard boundaries remain the enforcement points.
 """
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
 import re
 import shutil
 import threading
 import time
+from dashboard_core.etl_limits import DISK_STAGE_GIB, DISK_WARNING_GIB, environment_number
 from etl.process_observability import sample_process_tree, unknown_memory
 
 
@@ -33,26 +33,13 @@ def observe(observer, method, *args, **kwargs):
             pass
 
 
-def environment_number(name, default, *, allow_zero=False):
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        raise ValueError(f'{name} must be a finite positive number') from None
-    if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
-        raise ValueError(f'{name} must be a finite positive number')
-    return value
-
-
 @dataclass(frozen=True)
 class ObservationConfig:
     sample_seconds: float = 10
     no_progress_seconds: float = 900
     warning_interval_seconds: float = 300
-    warning_free_gib: float = 24
-    boundary_min_gib: float = 16
+    warning_free_gib: float = DISK_WARNING_GIB
+    boundary_min_gib: float = DISK_STAGE_GIB
     expected_peak_gib: float | None = None
 
     @classmethod
@@ -61,8 +48,8 @@ class ObservationConfig:
             sample_seconds=environment_number('DASHBOARD_OBSERVE_INTERVAL_SECONDS', 10),
             no_progress_seconds=environment_number('DASHBOARD_NO_PROGRESS_WARN_SECONDS', 900),
             warning_interval_seconds=environment_number('DASHBOARD_WARNING_INTERVAL_SECONDS', 300),
-            warning_free_gib=environment_number('DASHBOARD_DISK_WARN_GIB', 24),
-            boundary_min_gib=environment_number('DASHBOARD_DISK_STAGE_MIN_GIB', 16),
+            warning_free_gib=environment_number('DASHBOARD_DISK_WARN_GIB', DISK_WARNING_GIB),
+            boundary_min_gib=environment_number('DASHBOARD_DISK_STAGE_MIN_GIB', DISK_STAGE_GIB),
             expected_peak_gib=environment_number('DASHBOARD_DISK_EXPECTED_PEAK_GIB', None, allow_zero=True),
         )
 

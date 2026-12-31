@@ -65,7 +65,8 @@ def role_case(daily: str, margin: str) -> str:
         else null end"""
 
 
-def role_aggregate_sql(period: Any, date_params: Iterable[str] = (), *, snapshot_dates_sql: str | None = None) -> str:
+def role_aggregate_sql(period: Any, date_params: Iterable[str] = (), *,
+                       snapshot_dates_sql: str | None = None, tracked: bool = False) -> str:
     period = normalize_role_period(period)
     names = tuple(date_params)
     if any(not re.fullmatch(r"[a-z_]+", name) for name in names):
@@ -73,10 +74,11 @@ def role_aggregate_sql(period: Any, date_params: Iterable[str] = (), *, snapshot
     dates = f"and snapshot_date in ({', '.join('%(' + name + ')s' for name in names)})" if names else ""
     if snapshot_dates_sql:
         dates += f" and snapshot_date in ({snapshot_dates_sql})"
+    source = "tracking_role_metrics" if tracked else "dashboard_replenishment_country_metrics"
     return f"""select snapshot_date, country_category, seller_name_new, seller_sku_adj,
         sum(sales_qty) / {period}.0 as role_daily_sales_{period}d,
         sum(order_gross_profit) / nullif(sum(sales_amount), 0) as role_margin_rate_{period}d
-        from dashboard_replenishment_country_metrics
+        from {source}
         where period_days = {period} {dates}
         group by snapshot_date, country_category, seller_name_new, seller_sku_adj"""
 

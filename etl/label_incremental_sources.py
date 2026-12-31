@@ -485,7 +485,8 @@ def stage_source(source, target, schema, spec, old, raw_date, progress, *, allow
         else:
             count = stage.transferred_rows
             details = {"inserted_rows": stage.inserted_rows, "updated_rows": stage.updated_rows,
-                       "deleted_rows": stage.deleted_rows}
+                       "deleted_rows": stage.deleted_rows, "rekeyed_days": len(stage.rekeyed),
+                       "rekeyed_rows": stage.rekeyed_rows}
         replacement = (spec, names, keys, stage, columns)
     item = {
         **old, "rows": total, "partitions": remote,

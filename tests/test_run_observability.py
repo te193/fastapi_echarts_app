@@ -224,3 +224,14 @@ def test_shared_product_events_are_json_and_reset_only_real_progress(tmp_path, c
     observer.record_output("labels", line)
     observer.tick(force=True)
     assert any("no_progress" in w for w in warnings)
+
+
+def test_early_disk_warning_is_separate_from_stage_gate(monkeypatch):
+    from etl.run_observability import ObservationConfig
+    monkeypatch.delenv('DASHBOARD_DISK_WARN_GIB', raising=False)
+    monkeypatch.delenv('DASHBOARD_DISK_STAGE_MIN_GIB', raising=False)
+    assert ObservationConfig().warning_free_gib == 60
+    config = ObservationConfig.from_environment()
+    assert (config.warning_free_gib, config.boundary_min_gib) == (60, 16)
+    monkeypatch.setenv('DASHBOARD_DISK_WARN_GIB', '71')
+    assert ObservationConfig.from_environment().warning_free_gib == 71

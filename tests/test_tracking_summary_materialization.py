@@ -71,3 +71,33 @@ def test_mysql_statement_hint_is_restored_after_success_and_duplicate_key_failur
             q.execute(f"insert /*+ SET_VAR(optimizer_switch='derived_merge=off') */ into {name} values (1),(1)")
         q.execute('select @@session.optimizer_switch as value')
         assert q.fetchone()['value'] == original
+
+
+def test_tracking_reads_each_plan_source_once_and_limits_role_values_to_matching_keys():
+    sql = tracking.INSERT_SUMMARY_SQL
+    assert "d.*," not in sql
+    assert sql.count("dashboard_pur_plan_replenish_data") == 1
+    assert sql.count("dashboard_tracking_purchase_plan_sync") == 1
+    assert sql.count("dashboard_tracking_fba_shipment_plan_sync") == 1
+    assert sql.count("from tracking_role_metrics") == 4
+    assert "cast(m.snapshot_date as binary) = cast(k.cur_date as binary)" in sql
+    assert "m.snapshot_date <= %(cutoff_date)s" in sql
+    assert "m.period_days = k.period_days" in sql
+    assert "m.seller_sku_adj = k.seller_sku_adj" in sql
+    assert "m.seller_sku_adj collate utf8mb4_unicode_ci = k.seller_sku_adj" in sql
+    assert "m.period_days in (7, 14, 30, 90)" in sql
+
+
+def test_tracking_order_summary_only_breaks_ties_after_existing_event_time():
+    sql = tracking.INSERT_SUMMARY_SQL
+    for order in (
+        "m.order_create_time, m.order_sn",
+        "m.plan_create_time, m.plan_sn",
+        "coalesce(ro.receive_time, ro.order_create_time), ro.order_sn",
+        "coalesce(qo.qc_time, qo.order_create_time, qo.receive_time), qo.qc_sn",
+        "plan_create_time, order_sn",
+        "hfp.plan_create_time, hfp.order_sn",
+        "coalesce(ii.shipment_time, ii.source_create_time), ii.shipment_id",
+        "coalesce(ii.shipment_time, ii.source_create_time), ii.shipment_sn",
+    ):
+        assert "order by " + order + " separator ','" in sql

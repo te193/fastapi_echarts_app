@@ -50,6 +50,51 @@
     }
     if (run.recovery_check) problems.innerHTML += '<p>已重新预检，正在核对原批次数据版本及指纹。</p>';
   }
+  function showDisk(disk) {
+    const panel = byId("diskCapacity");
+    panel.hidden = !disk;
+    if (!disk) return;
+    const [tone, label] = ({
+      ok: ["success", "充足"], warning: ["warning", "空间预警"],
+      blocked: ["failed", "低于启动要求"], unknown: ["unknown", "暂时无法测量"]
+    })[disk.state] || ["unknown", "待确认"];
+    const value = n => n == null ? "—" : number(n);
+    const free = disk.free_gib == null ? "—" : value(disk.free_gib) + " GiB";
+    const ratio = disk.total_gib > 0 ? Math.round(100 * disk.free_gib / disk.total_gib) : null;
+    const low = disk.minimum_gib == null ? "未记录" : value(disk.minimum_gib) + " GiB";
+    panel.dataset.status = tone;
+    byId("diskHeadline").innerHTML = '<b>数据库磁盘</b>' + badge(tone, label);
+    byId("diskFree").textContent = free;
+    byId("diskTotal").textContent = ratio == null ? "" : "共 " + value(disk.total_gib) + " GiB · 剩余 " + ratio + "%";
+    byId("diskMinimum").textContent = low;
+    byId("diskLimits").textContent = disk.warning_gib == null || disk.startup_gib == null ?
+      "空间阈值配置待检查" : "低于 " + value(disk.warning_gib) + " GiB 预警，低于 " + value(disk.startup_gib) + " GiB 暂停启动";
+    showDiskTrend(disk, value);
+  }
+  function showDiskTrend(disk, value) {
+    const days = disk.trend || [];
+    const lows = days.map(d => d.minimum_gib);
+    const recorded = lows.filter(v => v != null);
+    const floor = recorded.length ? Math.min(...recorded) : 0;
+    const span = Math.max(...recorded, floor) - floor;
+    // Use equal calendar spacing. Leave breaks for days without a measurement.
+    const y = n => span ? 23 - 20 * (n - floor) / span : 13;
+    const path = lows.map((n, i) => n == null ? "" :
+      (lows[i - 1] == null ? "M" : "L") + (i + 0.5) + " " + y(n)).join(" ");
+    const delta = lows.length === 7 && lows[0] != null && lows[6] != null ? lows[6] - lows[0] : null;
+    byId("diskChange").textContent = delta == null ? "" :
+      "较首日 " + (delta > 0 ? "+" : "") + value(Number(delta.toFixed(2))) + " GiB";
+    const line = '<svg aria-hidden="true" viewBox="0 0 7 26" preserveAspectRatio="none">' +
+      '<path d="' + path + '" vector-effect="non-scaling-stroke"/></svg>';
+    byId("diskTrend").innerHTML = line + days.map(({day, minimum_gib: n}) => {
+      const status = n == null ? "unknown" : n < disk.startup_gib ? "failed" : n < disk.warning_gib ? "warning" : "running";
+      const caption = day + (n == null ? " 无采样记录" : " 最低剩余 " + value(n) + " GiB");
+      const dot = n == null ? "" : '<i style="top:' + y(n) + 'px"></i>';
+      return '<div data-status="' + status + '" title="' + escape(caption) + '" aria-label="' + escape(caption) + '">' +
+        '<strong>' + value(n) + '</strong><b>' + (n == null ? "—" : Math.round(n)) + '</b>' +
+        '<span>' + dot + '</span><small>' + escape(day.slice(5).replace("-", "/")) + '</small></div>';
+    }).join("");
+  }
   function describe(step) {
     if (step.blocked_by?.length) return "等待 " + step.blocked_by.join("、");
     if (step.status === "reused" && !step.progress) return "已核验原批次";
@@ -160,6 +205,7 @@
       }
       const run = data.run;
       showOverview(run);
+      showDisk(data.disk);
       showSteps(run);
       showQueryTimes(run);
       showSources(run);

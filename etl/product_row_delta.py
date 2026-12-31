@@ -4,7 +4,7 @@ The producer snapshot and the publication lock are owned by the caller. Only
 temporary tables are populated before the existing publication transaction.
 """
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from etl.label_local_sql import quote
@@ -48,6 +48,9 @@ class ProductDelta:
     inserted_rows: int = 0
     updated_rows: int = 0
     deleted_rows: int = 0
+    # Old cardinality per ISO date. The new rows share the normal staging table.
+    rekeyed: dict[str, int] = field(default_factory=dict)
+    rekeyed_rows: int = 0
 
     @property
     def transferred_rows(self):
@@ -67,26 +70,53 @@ class ProductDelta:
                           f"engine=innodb as select {fields} from {live} where 0")
 
     def apply(self, cursor, live, names):
-        # Drive deletions from the small set of missing keys, never DATE(live.start_date).
-        if self.deleted_rows:
+        # The caller holds the publication lock. Keep replacement and read-back
+        # in the same transaction as the sparse patch, ledger and manifest.
+        for day, expected in self.rekeyed.items():
+            cursor.execute(f"delete from {live} where {_DAY}", (day, day))
+            if cursor.rowcount != expected:
+                raise RuntimeError("product date changed during publication")
+        sparse_deletes = self.deleted_rows - sum(self.rekeyed.values())
+        if sparse_deletes:
             cursor.execute(
                 f"delete l from {self.deleted} d straight_join {live} l "
                 "on l.id=d.id and l.start_date=d.start_date"
             )
-            if cursor.rowcount != self.deleted_rows:
+            if cursor.rowcount != sparse_deletes:
                 raise RuntimeError("product removal set changed during publication")
         if self.transferred_rows:
             fields = ", ".join(quote(n) for n in names)
             updates = ", ".join(f"{quote(n)}=s.{quote(n)}" for n in names if n not in KEY)
+            on_update = f" on duplicate key update {updates}" if self.updated_rows else ""
             cursor.execute(
-                f"insert into {live} ({fields}) select {fields} from {self.upserts} s "
-                f"on duplicate key update {updates}"
+                f"insert into {live} ({fields}) select {fields} from {self.upserts} s{on_update}"
             )
 
 
 # The indexed equality is only a coarse filter. The binary predicate proves
 # that each returned row belongs to exactly this ISO day, even on ai_ci columns.
 _DAY = "start_date=%s and cast(start_date as binary)=cast(%s as binary)"
+
+
+def _id_range(conn, table, day):
+    # The date index covers the InnoDB primary key. Count only *exact* dates:
+    # DATE(start_date) in the partition fingerprint can also match other text.
+    with conn.cursor() as q:
+        q.execute(f"select count(*) as n, min(id) as lo, max(id) as hi from {table} where {_DAY}",
+                  (day, day))
+        return q.fetchone()
+
+
+def _all_keys_replaced(pool, source, target, table, live, day, before, after):
+    if not before or not after:
+        return False
+    pending = pool.submit(_id_range, source, table, day)
+    old = _id_range(target, live, day)
+    new = pending.result()
+    # Disjoint ranges prove no common (id, start_date). Overlap, including
+    # touching endpoints, always goes through the full per-key comparison.
+    return (old["n"] == before and new["n"] == after
+            and (old["hi"] < new["lo"] or new["hi"] < old["lo"]))
 
 
 def _signatures(conn, table, expression, day):
@@ -130,13 +160,18 @@ def stage_product_delta(source, target, schema, spec, names, keys, remote, local
         for done, day in enumerate(keys, 1):
             before = local.get(day, {}).get("rows", 0)
             after = remote.get(day, {}).get("rows", 0)
-            if before == 0:
-                # Brand-new day: no need to transfer its keys twice.
+            if not before or _all_keys_replaced(pool, source, target, table, live, day, before, after):
+                # Same source snapshot used for the fingerprint and range check.
+                # A fully rekeyed day needs every row, but no per-key signatures.
                 copied = _copy(source, target, spec, names, table, day, None, batch, progress)
                 if copied != after:
                     batch.drop(target)
                     return None
                 batch.inserted_rows += copied
+                if before:
+                    batch.rekeyed[day] = before
+                    batch.rekeyed_rows += copied
+                    batch.deleted_rows += before
             else:
                 pending = pool.submit(_signatures, source, table, signature, day) if after else None
                 old = _signatures(target, live, signature if after else "NULL", day)

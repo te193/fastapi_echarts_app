@@ -21,6 +21,21 @@
     <section class="etl-card etl-overview" aria-label="运行概况">
       <div id="runMetrics"></div>
       <div id="runProblems" role="status"></div>
+      <section id="diskCapacity" class="etl-capacity" aria-label="数据库磁盘空间" hidden>
+        <div>
+          <div id="diskHeadline" role="status"></div>
+          <div class="etl-disk-free"><span>当前剩余</span><strong id="diskFree"></strong></div>
+          <small id="diskTotal"></small>
+        </div>
+        <div>
+          <div class="etl-disk-free"><span>本批最低剩余</span><strong id="diskMinimum"></strong></div>
+          <small id="diskLimits"></small>
+        </div>
+        <div>
+          <div class="etl-disk-caption"><span>近 7 天运行时最低剩余（GiB）</span><small id="diskChange"></small></div>
+          <div id="diskTrend"></div>
+        </div>
+      </section>
     </section>
     <div class="etl-grid">
       <div class="etl-left">

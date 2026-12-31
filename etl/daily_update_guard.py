@@ -5,7 +5,7 @@ import os
 import shutil
 import threading
 from dashboard_core.database import connect_target,build_schema_config
-from etl.run_observability import environment_number
+from dashboard_core.etl_limits import DISK_STAGE_GIB, DISK_STARTUP_GIB, environment_number
 
 
 def _local_disk_budget(directory, minimum_gib):
@@ -94,7 +94,7 @@ def daily_guard():
         with conn.cursor() as cursor:
             cursor.execute('select connection_id() as connection_id')
             owner=int(cursor.fetchone()['connection_id'])
-        minimum=environment_number('DASHBOARD_DISK_STARTUP_MIN_GIB',40)
+        minimum=environment_number('DASHBOARD_DISK_STARTUP_MIN_GIB',DISK_STARTUP_GIB)
         free=assert_disk_budget(conn,minimum_gib=minimum,pin_owner=owner)
         conn._read_timeout=5;conn._write_timeout=5
         os.environ[OWNER_ENV]=str(owner);os.environ[LOCK_ENV]=lock
@@ -130,7 +130,7 @@ def daily_guard():
 
 def check_stage_disk():
     if not os.getenv('DASHBOARD_SHARED_PRODUCT_RUN'):return
-    minimum=environment_number('DASHBOARD_DISK_STAGE_MIN_GIB',16)
+    minimum=environment_number('DASHBOARD_DISK_STAGE_MIN_GIB',DISK_STAGE_GIB)
     directory=pinned_data_directory()
     if directory is not None:
         return _local_disk_budget(directory,minimum)

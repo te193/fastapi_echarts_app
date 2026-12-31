@@ -7,9 +7,11 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 from statistics import mean
 
 from dashboard_core.daily_plan import JOBS, REPLENISHMENT_UNITS
+from dashboard_core.etl_limits import DISK_STARTUP_GIB, DISK_WARNING_GIB, environment_number
 from dashboard_core.preflight import SOURCES, preflight_checks
 from dashboard_core.runtime import log_dir, version
 
@@ -215,6 +217,67 @@ def _notifications(records, manual):
     return result
 
 
+def _fixed_drive_usage(root):
+    """Probe a local fixed volume only. Never open a path supplied by a log."""
+    if os.name != "nt":
+        return None
+    from ctypes import windll
+    if windll.kernel32.GetDriveTypeW(root) != 3:  # DRIVE_FIXED
+        return None
+    return shutil.disk_usage(root)
+
+
+def _disk_sample(progress):
+    disks = progress.get("disks")
+    db = disks.get("database") if isinstance(disks, dict) else None
+    if not isinstance(db, dict):
+        return None, None
+    directory = db.get("directory")
+    drive = re.match(r"^([A-Za-z]):[\\/]", directory) if isinstance(directory, str) else None
+    low = db.get("min_free_bytes")
+    return (drive[1].upper() + ":\\" if drive else None,
+            low if type(low) is int and 0 <= low < 2**63 else None)
+
+
+def _disk_capacity(reports, selected, progress, folder, now):
+    # The live reading and the seven calendar days always follow the current
+    # volume. The selected batch can be much older or from a different disk.
+    def gib(value):
+        return round(value / 1024**3, 2) if value is not None else None
+
+    today = now.astimezone(ZONE).date()
+    days = {today - timedelta(days=i): None for i in range(6, -1, -1)}
+    root = None
+    for run in reports:
+        run_day = _time(run["started_at"]).date()
+        if run_day not in days and root:
+            continue
+        stamp = run["run_stamp"]
+        record = progress if stamp == selected else _json(folder / f"etl_run_progress_{stamp}.json", stamp)
+        drive, low = _disk_sample(record)
+        if not drive:
+            continue
+        root = root or drive
+        if drive == root and low is not None and run_day in days:
+            previous = days[run_day]
+            days[run_day] = min(previous, low) if previous is not None else low
+
+    result = dict(state="unknown", free_gib=None, total_gib=None, warning_gib=None, startup_gib=None,
+                  minimum_gib=gib(_disk_sample(progress)[1]),
+                  trend=[dict(day=d.isoformat(), minimum_gib=gib(v)) for d, v in days.items()])
+    try:
+        result["startup_gib"] = startup = environment_number("DASHBOARD_DISK_STARTUP_MIN_GIB", DISK_STARTUP_GIB)
+        result["warning_gib"] = warning = environment_number("DASHBOARD_DISK_WARN_GIB", DISK_WARNING_GIB)
+        usage = _fixed_drive_usage(root) if root else None
+        if usage and 0 <= usage.free <= usage.total and usage.total > 0:
+            state = "blocked" if usage.free < startup * 1024**3 else (
+                "warning" if usage.free < warning * 1024**3 else "ok")
+            result.update(state=state, free_gib=gib(usage.free), total_gib=gib(usage.total))
+    except (OSError, ValueError):
+        pass  # An unavailable drive or invalid policy must not hide ETL progress.
+    return result
+
+
 class Monitor:
     def __init__(self, folder=None, *, now=lambda: datetime.now(ZONE)):
         self.folder = Path(folder or log_dir(Path(__file__).resolve().parents[2]))
@@ -252,6 +315,7 @@ class Monitor:
         stamp = stamp or reports[0]["run_stamp"]
         row = next(r for r in reports if r["run_stamp"] == stamp)
         progress = _json(self.progress / f"etl_run_progress_{stamp}.json", stamp)
+        result["disk"] = _disk_capacity(reports, stamp, progress, self.progress, now)
         status = _status(row, now)
         check_log = _file(self.folder / f"etl_source_preflight_run_{stamp}.log")
         checks = preflight_checks(check_log)

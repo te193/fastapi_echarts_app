@@ -204,3 +204,75 @@ def test_legacy_without_a_marker_uses_only_checked_business_rows_for_its_date(mo
     assert monitor.read()["run"]["timeline"][2]["progress"]["rows"] == 10039
     _replenishment_run(tmp_path, log=_VERIFIED.replace("2026-12-28", "2026-12-27") + _WRITES)
     assert monitor.read()["run"]["timeline"][2]["progress"] is None
+
+
+def disk_sample(folder, stamp, *, drive="D", low=73, last=78):
+    write(folder / f"etl_run_progress_{stamp}.json", run_stamp=stamp,
+          disks={"database": {"directory": drive + ":\\hidden\\Data",
+                              "min_free_bytes": low * 1024**3, "free_bytes": last * 1024**3},
+                 "observation": {"directory": "X:\\logs", "min_free_bytes": 0}})
+
+
+def test_current_disk_and_daily_lows_use_separate_clocks(monitor, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import etl_monitor as mod
+    seen = []
+    def usage(root):
+        seen.append(root)
+        return SimpleNamespace(total=256 * 1024**3, free=55 * 1024**3)
+
+    monkeypatch.setattr(mod, "_fixed_drive_usage", usage)
+    monkeypatch.delenv("DASHBOARD_DISK_WARN_GIB", raising=False)
+    before = "20261227_083002"
+    for stamp, drive, low in [(STAMP, "D", 73), ("20261228_071005", "D", 65),
+                             (before, "D", 71), ("20261226_090014", "F", 66),
+                             ("20261220_162000", "D", 30)]:
+        summary(tmp_path, stamp, started_at=datetime.strptime(stamp, "%Y%m%d_%H%M%S").isoformat())
+        disk_sample(tmp_path, stamp, drive=drive, low=low)
+    data = monitor.read(before)
+    disk = data["disk"]
+    assert seen == ["D:\\"] and "hidden" not in str(data)
+    assert (disk["free_gib"], disk["total_gib"], disk["state"]) == (55, 256, "warning")
+    assert disk["minimum_gib"] == 71
+    assert disk["warning_gib"] == 60 and disk["startup_gib"] == 40
+    assert len(disk["trend"]) == 7 and disk["trend"][0]["day"] == "2026-12-22"
+    assert [i["minimum_gib"] for i in disk["trend"]] == [None] * 5 + [71, 65]
+    assert monitor.read()["disk"]["minimum_gib"] == 73
+
+
+@pytest.mark.parametrize("free,state", [(70, "ok"), (69, "warning"), (40, "warning"),
+                                        (39, "blocked"), (0, "blocked")])
+def test_disk_policy_respects_config_and_bounds(monitor, tmp_path, monkeypatch, free, state):
+    from app.services import etl_monitor as mod
+    from types import SimpleNamespace
+    summary(tmp_path)
+    disk_sample(tmp_path, STAMP)
+    monkeypatch.setenv("DASHBOARD_DISK_WARN_GIB", "70")
+    monkeypatch.setattr(mod, "_fixed_drive_usage",
+                        lambda _: SimpleNamespace(total=120 * 1024**3, free=free * 1024**3))
+    assert monitor.read()["disk"]["state"] == state
+
+
+def test_disk_read_failure_never_shows_last_sample_as_current(monitor, tmp_path, monkeypatch):
+    from app.services import etl_monitor as mod
+    def fail(_):
+        raise OSError("private")
+    monkeypatch.setattr(mod, "_fixed_drive_usage", fail)
+    summary(tmp_path)
+    disk_sample(tmp_path, STAMP, low=0)
+    disk = monitor.read()["disk"]
+    assert disk["state"] == "unknown" and disk["free_gib"] is None
+    assert disk["minimum_gib"] == 0 and "private" not in str(disk)
+    monkeypatch.setenv("DASHBOARD_DISK_WARN_GIB", "nan")
+    assert monitor.read()["disk"]["warning_gib"] is None
+
+
+@pytest.mark.parametrize("path", ["\\\\server\\share", "D:relative", "//host/demo", "../../etc", {}, None])
+def test_disk_never_opens_arbitrary_log_paths(monitor, tmp_path, monkeypatch, path):
+    from app.services import etl_monitor as mod
+    monkeypatch.setattr(mod, "_fixed_drive_usage", lambda _: pytest.fail("untrusted drive"))
+    summary(tmp_path)
+    write(tmp_path / f"etl_run_progress_{STAMP}.json", run_stamp=STAMP,
+          disks={"database": {"directory": path, "min_free_bytes": True}})
+    result = monitor.read()["disk"]
+    assert result["state"] == "unknown" and result["minimum_gib"] is None

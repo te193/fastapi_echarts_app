@@ -64,6 +64,48 @@ body[data-page="etl_monitor"] { min-width: 0; }
 }
 .etl-issue { display: flex; flex-wrap: wrap; gap: 4px 14px; overflow-wrap: anywhere; }
 #runProblems p, .etl-hint { font-size: 12px; line-height: 1.6; margin: 6px 0 0; color: var(--muted); }
+.etl-capacity {
+  display: grid; grid-template-columns: 1fr 1.2fr 2fr; gap: 14px 24px; align-items: center;
+  padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--line); font-size: 13px;
+}
+.etl-capacity > div { display: grid; gap: 5px; }
+#diskHeadline, .etl-disk-free { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 10px; }
+#diskHeadline b { font-size: 14px; }
+.etl-disk-free strong { font-size: 17px; }
+#diskFree { color: var(--tone); }
+.etl-capacity small, .etl-capacity span:not(.etl-badge) { color: var(--muted); font-size: 12px; }
+#diskTrend { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); position: relative; }
+#diskTrend > div { display: grid; grid-template-rows: 18px 26px 16px; gap: 4px; text-align: center; }
+#diskTrend > svg { position: absolute; top: 22px; width: 100%; height: 26px; pointer-events: none; }
+#diskTrend path { fill: none; stroke: var(--brand); stroke-width: 1.8; }
+#diskTrend span { position: relative; }
+#diskTrend i {
+  position: absolute; left: 50%; transform: translate(-50%, -50%);
+  width: 7px; height: 7px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 1px var(--panel-solid);
+}
+#diskTrend b { display: none; }
+#diskTrend [data-status="warning"], #diskTrend [data-status="failed"] { color: var(--tone); }
+.etl-disk-caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px; }
+@media (max-width: 1140px) {
+  .etl-capacity { grid-template-columns: 1fr 1.4fr; }
+  .etl-capacity > div:last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 620px) {
+  .etl-capacity { grid-template-columns: 1fr; gap: 10px; }
+  #diskTrend { font-size: 11px; }
+  #diskTrend small { font-size: 10px; }
+}
+@media (max-width: 405px) {
+  #diskTrend strong { display: none; }
+  #diskTrend b { display: block; }
+}
+@media (max-width: 359px) {
+  #diskTrend small { font-size: 9px; }
+  #runMonitor #runMetrics { grid-template-columns: 1fr; row-gap: 10px; }
+  #runMonitor #runMetrics > div { grid-template-columns: auto 1fr; align-items: center; padding: 0; border: 0; }
+  #runMonitor #runMetrics strong { font-size: 15px; justify-self: end; }
+  #runMonitor #runMetrics > div > span:last-child { grid-column: 1 / -1; }
+}
 .etl-step {
   display: grid; grid-template-columns: minmax(170px, 1.25fr) 70px minmax(60px, 1fr) 112px 112px;
   align-items: center; gap: 10px; padding: 12px 0; min-height: 53px;

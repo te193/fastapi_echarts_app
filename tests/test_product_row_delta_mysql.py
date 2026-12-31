@@ -200,3 +200,104 @@ def test_real_post_write_check_rejects_a_tampered_payload(product, monkeypatch):
         sync()
     assert rows(target, live) == previous
     assert read_marker(target, schema) == before
+
+
+def test_whole_day_rekey_skips_signatures_but_preserves_day_patch_and_sparse_edits(product, monkeypatch):
+    from etl import product_row_delta as delta
+
+    target, schema, remote, live, sync = product
+    with target.cursor() as q:
+        q.execute(f"update {remote} set id=id+500 where start_date='2026-12-21'")
+        q.execute(f"update {remote} set volume=19 where start_date='2026-12-22' and id=1")
+    target.commit()
+
+    calls = []
+    read = delta._signatures
+
+    def capture(conn, table, expr, day):
+        calls.append(day)
+        return read(conn, table, expr, day)
+
+    monkeypatch.setattr(delta, "_signatures", capture)
+    events = []
+    assert sync(events.append)["transferred_rows"] == 3
+    assert sorted(calls) == ["2026-12-22", "2026-12-22"]
+    complete = next(e for e in events if e["stage"] == "source_incremental_complete")
+    assert complete["rekeyed_days"] == 1 and complete["rekeyed_rows"] == 2
+    assert (complete["deleted_rows"], complete["updated_rows"], complete["inserted_rows"]) == (2, 1, 2)
+    assert rows(target, remote) == rows(target, live)
+
+
+def test_interleaved_ids_are_not_proof_of_a_day_rewrite(product):
+    target, _, remote, live, sync = product
+    with target.cursor() as q:
+        # On the 21st, the ranges [1,2] and [2,9] share their boundary.
+        q.execute(f"update {remote} set id=9 where start_date='2026-12-21' and id=1")
+    target.commit()
+    events = []
+    assert sync(events.append)["transferred_rows"] == 1
+    complete = next(e for e in events if e["stage"] == "source_incremental_complete")
+    assert complete["rekeyed_days"] == 0
+    assert rows(target, remote) == rows(target, live)
+
+
+def test_day_replacement_rolls_back_if_written_rows_differ(product, monkeypatch):
+    from etl.product_row_delta import ProductDelta
+
+    target, schema, remote, live, sync = product
+    before, old = read_marker(target, schema), rows(target, live)
+    with target.cursor() as q:
+        q.execute(f"update {remote} set id=id+500 where start_date='2026-12-21'")
+    target.commit()
+    apply = ProductDelta.apply
+
+    def break_stage(self, cursor, table, names):
+        assert self.rekeyed == {"2026-12-21": 2}
+        cursor.execute(f"update {self.upserts} set volume=812")
+        apply(self, cursor, table, names)
+
+    monkeypatch.setattr(ProductDelta, "apply", break_stage)
+    with pytest.raises(RuntimeError, match="fingerprint mismatch"):
+        sync()
+    assert rows(target, live) == old and read_marker(target, schema) == before
+
+
+def test_rekey_refuses_changed_delete_count_and_rolls_back(product, monkeypatch):
+    from etl.product_row_delta import ProductDelta
+
+    target, schema, remote, live, sync = product
+    old, marker = rows(target, live), read_marker(target, schema)
+    with target.cursor() as q:
+        q.execute(f"update {remote} set id=id-50 where start_date='2026-12-21'")
+    target.commit()
+    apply = ProductDelta.apply
+
+    def remove_before_apply(self, cursor, table, names):
+        assert self.rekeyed == {"2026-12-21": 2}
+        cursor.execute(f"delete from {table} where id=1 and start_date='2026-12-21'")
+        apply(self, cursor, table, names)
+
+    monkeypatch.setattr(ProductDelta, "apply", remove_before_apply)
+    with pytest.raises(RuntimeError, match="date changed during publication"):
+        sync()
+    assert rows(target, live) == old and read_marker(target, schema) == marker
+
+
+def test_rekey_can_share_a_publication_with_disappearing_days_and_sparse_deletes(product):
+    target, _, remote, live, sync = product
+    with target.cursor() as q:
+        q.execute(f"update {remote} set id=id+100 where start_date='2026-12-21'")
+        q.execute(f"delete from {remote} where id=3 or start_date='2026-12-23'")
+        # Key 1 on the 22nd must survive the replacement of the 21st.
+        q.execute(f"insert into {remote} values (1,'2026-12-24',14,null,'新日期')")
+    target.commit()
+    events = []
+    result = sync(events.append)
+    complete = next(e for e in events if e["stage"] == "source_incremental_complete")
+    assert complete["rekeyed_days"] == 1
+    assert (complete["inserted_rows"], complete["deleted_rows"], complete["updated_rows"]) == (3, 4, 0)
+    assert rows(target, remote) == rows(target, live)
+    again = []
+    assert sync(again.append) == result  # The manifest describes its original publication.
+    assert not any(e["stage"] == "source_delta_copy" for e in again)
+    assert any(e["stage"] == "inputs_reused" and e["transferred_rows"] == 0 for e in again)

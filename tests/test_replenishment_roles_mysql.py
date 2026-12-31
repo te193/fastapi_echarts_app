@@ -34,7 +34,10 @@ def mixed_role_store(local_store):
                 seller_sku_adj varchar(128), max_sku varchar(128),
                 support_replenish_level varchar(32), support_replenish_level_sort int,
                 daily_avg_sales decimal(18,4), asin_merge_flag tinyint,
-                final_sales_30d decimal(18,4)
+                final_sales_30d decimal(18,4),
+                moq_status varchar(64), executable_replenish_qty int,
+                executable_replenish_cost decimal(18,4), replenish_qty int,
+                replenish_cost decimal(18,4), local_quantity int
             ) default charset=utf8mb4 collate=utf8mb4_unicode_ci
         """)
         cursor.execute(summary_update.CREATE_SUMMARY_SQL)
@@ -49,6 +52,9 @@ def mixed_role_store(local_store):
         for sku in ("sku", "no-evidence"):
             cursor.execute("""
                 insert into dashboard_pur_plan_replenish_data
+                  (cur_date,country_category,seller_name_new,seller_sku_adj,max_sku,
+                   support_replenish_level,support_replenish_level_sort,daily_avg_sales,
+                   asin_merge_flag,final_sales_30d)
                 values (%s,'欧洲站','shop',%s,%s,'level1',1,99,0,null)
             """, (DAY, sku, sku))
             cursor.execute("""
@@ -121,7 +127,7 @@ def test_summary_etl_role_ctes_accept_mixed_collations_without_running_etl(mixed
     sql = summary_update.INSERT_SUMMARY_SQL
     # Execute the production role CTEs as a SELECT, without its INSERT or later ETL.
     start = sql.index("with base as (")
-    end = sql.index(",\npurchase_plan_doc as (", start)
+    end = sql.index(",\npurchase_plan_keys as (", start)
     expressions = [
         f"{getattr(summary_update, f'PRODUCT_CATEGORY_{period}D_SQL')} as role_{period}d"
         for period in (7, 14, 30, 90)
@@ -135,3 +141,25 @@ def test_summary_etl_role_ctes_accept_mixed_collations_without_running_etl(mixed
         "role_30d": "潜力产品", "role_90d": "问题产品",
     }
     assert all(rows["no-evidence"][f"role_{period}d"] is None for period in (7, 14, 30, 90))
+
+
+def test_tracking_metrics_keep_legacy_space_matching_and_only_the_latest_date(mixed_role_store):
+    sql = summary_update.INSERT_SUMMARY_SQL
+    start = sql.index("with base as (")
+    end = sql.index(",\npurchase_plan_keys as (", start)
+    query = sql[start:end] + "\nselect seller_sku_adj, role_daily_sales_7d as daily from latest_row"
+    with mixed_role_store.cursor() as cursor:
+        # The metric PK uses NO PAD. The original display match uses Unicode
+        # PAD SPACE, so simply looking up the native key would lose this link.
+        cursor.execute("update dashboard_replenishment_country_metrics "
+                       "set seller_sku_adj='SKU ' where seller_sku_adj='SKU'")
+        cursor.execute("insert into dashboard_pur_plan_replenish_data "
+                       "(cur_date,country_category,seller_name_new,seller_sku_adj,max_sku,"
+                       "support_replenish_level,support_replenish_level_sort) "
+                       "values ('2026-10-12','欧洲站','shop','sku','sku','level2',2)")
+        cursor.execute(query, {"cutoff_date": DAY})
+        rows = cursor.fetchall()
+    assert len(rows) == 2
+    assert {row["seller_sku_adj"]: row["daily"] for row in rows} == {
+        "sku": Decimal(6), "no-evidence": None,
+    }

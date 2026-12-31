@@ -421,6 +421,13 @@ QC_ORDER_SYNC_COLUMNS = (
     "source_create_time",
 )
 
+# Keep only the columns used downstream. MySQL's unlimited LIMIT prevents
+# merging these shared projections back into every document/period query.
+# First match the small tracking set in the original Unicode collation using
+# the covering key index. A DATE-to-binary equality lets MySQL hash all four
+# keys together rather than repeatedly walking each day's metric range.
+# Match the resulting distinct native keys to fetch sales once for all periods.
+# Document time remains the primary sort. Break exact ties by document ID.
 INSERT_SUMMARY_SQL = """
 insert into dashboard_replenishment_tracking_summary (
     cutoff_date, country_category, seller_name_new, seller_sku_adj, sku,
@@ -445,7 +452,10 @@ insert into dashboard_replenishment_tracking_summary (
 )
 with base as (
     select
-        d.*,
+        d.cur_date, d.country_category, d.seller_name_new, d.seller_sku_adj, d.max_sku,
+        d.support_replenish_level, d.support_replenish_level_sort, d.moq_status,
+        d.executable_replenish_qty, d.executable_replenish_cost,
+        d.replenish_qty, d.replenish_cost, d.local_quantity,
         case
             when replace(coalesce(d.max_sku, ''), '-zu', '') regexp '[0-9][a-z]$'
                 then left(replace(coalesce(d.max_sku, ''), '-zu', ''), char_length(replace(coalesce(d.max_sku, ''), '-zu', '')) - 1)
@@ -454,6 +464,7 @@ with base as (
     from dashboard_pur_plan_replenish_data d
     where cur_date <= %(cutoff_date)s
       and support_replenish_level_sort in (1, 2, 3, 9)
+    limit 18446744073709551615
 ),
 agg as (
     select
@@ -467,18 +478,47 @@ agg as (
     from base
     group by country_category, seller_name_new, seller_sku_adj
 ),
-latest_row as (
-    select b.*,
-        role7.role_daily_sales_7d, role7.role_margin_rate_7d,
-        role14.role_daily_sales_14d, role14.role_margin_rate_14d,
-        role30.role_daily_sales_30d, role30.role_margin_rate_30d,
-        role90.role_daily_sales_90d, role90.role_margin_rate_90d
+latest_base as (
+    select b.*
     from base b
     join agg a
       on a.country_category = b.country_category
      and a.seller_name_new = b.seller_name_new
      and a.seller_sku_adj = b.seller_sku_adj
      and a.latest_replenishment_date = b.cur_date
+    limit 18446744073709551615
+),
+metric_keys as (
+    select /*+ INDEX(m idx_repl_country_parent) */ distinct
+        m.snapshot_date, m.period_days, m.country_category, m.seller_name_new, m.seller_sku_adj
+    from latest_base k
+    straight_join dashboard_replenishment_country_metrics m
+      on cast(m.snapshot_date as binary) = cast(k.cur_date as binary)
+     and m.country_category collate utf8mb4_unicode_ci = k.country_category
+     and m.seller_name_new collate utf8mb4_unicode_ci = k.seller_name_new
+     and m.seller_sku_adj collate utf8mb4_unicode_ci = k.seller_sku_adj
+    where m.period_days in (7, 14, 30, 90)
+      and m.snapshot_date <= %(cutoff_date)s
+),
+tracking_role_metrics as (
+    select m.snapshot_date, m.period_days, m.country_category, m.seller_name_new, m.seller_sku_adj,
+           m.sales_qty, m.order_gross_profit, m.sales_amount
+    from metric_keys k
+    straight_join dashboard_replenishment_country_metrics m
+      on m.snapshot_date = k.snapshot_date
+     and m.period_days = k.period_days
+     and m.country_category = k.country_category
+     and m.seller_name_new = k.seller_name_new
+     and m.seller_sku_adj = k.seller_sku_adj
+    limit 18446744073709551615
+),
+latest_row as (
+    select b.*,
+        role7.role_daily_sales_7d, role7.role_margin_rate_7d,
+        role14.role_daily_sales_14d, role14.role_margin_rate_14d,
+        role30.role_daily_sales_30d, role30.role_margin_rate_30d,
+        role90.role_daily_sales_90d, role90.role_margin_rate_90d
+    from latest_base b
     left join ({ROLE_AGGREGATE_7D_SQL}) role7
       on role7.snapshot_date = b.cur_date
      and role7.country_category = b.country_category collate utf8mb4_unicode_ci
@@ -500,6 +540,22 @@ latest_row as (
      and role90.seller_name_new = b.seller_name_new collate utf8mb4_unicode_ci
      and role90.seller_sku_adj = b.seller_sku_adj collate utf8mb4_unicode_ci
 ),
+purchase_plan_keys as (
+    select country_category collate utf8mb4_unicode_ci as country_category,
+           seller_name_norm collate utf8mb4_unicode_ci as seller_name_norm,
+           msku collate utf8mb4_unicode_ci as msku,
+           plan_sn, status_text, plan_create_time, quantity_plan, expect_arrive_time
+    from dashboard_tracking_purchase_plan_sync
+    limit 18446744073709551615
+),
+fba_plan_keys as (
+    select country_category collate utf8mb4_unicode_ci as country_category,
+           seller_name_norm collate utf8mb4_unicode_ci as seller_name_norm,
+           msku collate utf8mb4_unicode_ci as msku,
+           order_sn, sku, plan_create_time, shipment_plan_quantity
+    from dashboard_tracking_fba_shipment_plan_sync
+    limit 18446744073709551615
+),
 purchase_plan_doc as (
     select
         m.country_category,
@@ -508,7 +564,7 @@ purchase_plan_doc as (
         count(distinct m.plan_sn) as purchase_plan_count,
         sum(coalesce(m.quantity_plan, 0)) as purchase_plan_total_qty,
         sum(case when coalesce(m.status_text, '') <> '已完成' then coalesce(m.quantity_plan, 0) else 0 end) as purchase_plan_qty,
-        group_concat(distinct m.plan_sn order by m.plan_create_time separator ',') as purchase_plan_sn_list,
+        group_concat(distinct m.plan_sn order by m.plan_create_time, m.plan_sn separator ',') as purchase_plan_sn_list,
         group_concat(distinct m.status_text order by m.plan_create_time separator ',') as purchase_plan_status,
         max(case when coalesce(m.status_text, '') <> '已完成' then m.expect_arrive_time end) as purchase_expect_arrive_time,
         max(m.plan_create_time) as latest_purchase_plan_time
@@ -523,7 +579,7 @@ purchase_plan_doc as (
             pp0.quantity_plan,
             pp0.expect_arrive_time
         from base p0
-        join dashboard_tracking_purchase_plan_sync pp0
+        join purchase_plan_keys pp0
           on pp0.plan_create_time >= p0.cur_date
          and pp0.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
          and pp0.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -540,7 +596,7 @@ purchase_order_doc as (
         count(distinct m.order_sn) as purchase_order_count,
         count(distinct case when nullif(m.logistics_provider, '') is not null or nullif(m.logistics_order, '') is not null then m.order_sn end) as shipped_order_count,
         sum(case when nullif(m.logistics_provider, '') is not null or nullif(m.logistics_order, '') is not null then coalesce(nullif(m.quantity_real, 0), m.quantity_plan, 0) else 0 end) as purchase_inbound_qty,
-        group_concat(distinct m.order_sn order by m.order_create_time separator ',') as purchase_order_sn_list
+        group_concat(distinct m.order_sn order by m.order_create_time, m.order_sn separator ',') as purchase_order_sn_list
     from (
         select distinct
             p0.country_category,
@@ -554,7 +610,7 @@ purchase_order_doc as (
             po.logistics_provider,
             po.logistics_order
         from base p0
-        join dashboard_tracking_purchase_plan_sync pp0
+        join purchase_plan_keys pp0
           on pp0.plan_create_time >= p0.cur_date
          and pp0.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
          and pp0.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -580,7 +636,7 @@ receipt_doc as (
         sum(coalesce(ro.product_receive_num, 0)) as local_received_qty,
         sum(coalesce(ro.notice_num_total, 0)) as local_notice_qty,
         max(coalesce(ro.receive_time, ro.order_create_time)) as latest_receive_time,
-        group_concat(distinct ro.order_sn order by coalesce(ro.receive_time, ro.order_create_time) separator ',') as receipt_order_sn_list,
+        group_concat(distinct ro.order_sn order by coalesce(ro.receive_time, ro.order_create_time), ro.order_sn separator ',') as receipt_order_sn_list,
         group_concat(distinct nullif(ro.ware_name, '') order by ro.ware_name separator ',') as warehouse_name_list,
         group_concat(distinct nullif(ro.status, '') order by ro.status separator ',') as receipt_status_list,
         group_concat(distinct nullif(ro.qc_sn, '') order by ro.qc_sn separator ',') as qc_sn_list
@@ -592,7 +648,7 @@ receipt_doc as (
             po.order_sn,
             po.sku
         from base p0
-        join dashboard_tracking_purchase_plan_sync pp0
+        join purchase_plan_keys pp0
           on pp0.plan_create_time >= p0.cur_date
          and pp0.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
          and pp0.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -630,7 +686,7 @@ qc_doc as (
         sum(coalesce(qo.product_bad_num, 0)) as qc_bad_qty,
         sum(coalesce(qo.qc_num, 0)) as qc_sample_qty,
         max(coalesce(qo.qc_time, qo.order_create_time, qo.receive_time)) as latest_qc_time,
-        group_concat(distinct qo.qc_sn order by coalesce(qo.qc_time, qo.order_create_time, qo.receive_time) separator ',') as qc_sn_list,
+        group_concat(distinct qo.qc_sn order by coalesce(qo.qc_time, qo.order_create_time, qo.receive_time), qo.qc_sn separator ',') as qc_sn_list,
         group_concat(distinct nullif(qo.status, '') order by qo.status separator ',') as qc_status_list
     from (
         select distinct
@@ -641,7 +697,7 @@ qc_doc as (
             ro.business_order_sn,
             ro.sku
         from base p0
-        join dashboard_tracking_purchase_plan_sync pp0
+        join purchase_plan_keys pp0
           on pp0.plan_create_time >= p0.cur_date
          and pp0.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
          and pp0.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -703,7 +759,7 @@ purchase_plan_group_match as (
             pp0.plan_create_time,
             max(date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)) as window_end_exclusive
         from base p0
-        join dashboard_tracking_purchase_plan_sync pp0
+        join purchase_plan_keys pp0
           on pp0.plan_create_time >= p0.cur_date
          and pp0.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
          and pp0.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -731,7 +787,7 @@ direct_fba_plan_match as (
         fp.plan_create_time,
         fp.shipment_plan_quantity
     from base p0
-    join dashboard_tracking_purchase_plan_sync pp0
+    join purchase_plan_keys pp0
       on pp0.plan_create_time >= p0.cur_date
      and pp0.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
      and pp0.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -772,7 +828,7 @@ direct_fba_plan_match as (
      end collate utf8mb4_unicode_ci
      and coalesce(qo.product_good_num, 0) > 0
      and coalesce(qo.product_bad_num, 0) = 0
-    join dashboard_tracking_fba_shipment_plan_sync fp
+    join fba_plan_keys fp
       on fp.plan_create_time >= pp0.plan_create_time
      and fp.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
      and fp.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -795,7 +851,7 @@ combined_fba_plan_candidate as (
         fp.plan_create_time,
         fp.shipment_plan_quantity
     from purchase_plan_group_match pg
-    join dashboard_tracking_fba_shipment_plan_sync fp
+    join fba_plan_keys fp
       on fp.plan_create_time >= pg.latest_purchase_plan_time
      and fp.plan_create_time < pg.window_end_exclusive
      and fp.country_category = pg.country_category collate utf8mb4_unicode_ci
@@ -838,7 +894,7 @@ current_fba_plan_doc as (
         seller_sku_adj,
         count(distinct order_sn) as fba_plan_count,
         sum(coalesce(shipment_plan_quantity, 0)) as fba_plan_qty,
-        group_concat(distinct order_sn order by plan_create_time separator ',') as fba_plan_sn_list
+        group_concat(distinct order_sn order by plan_create_time, order_sn separator ',') as fba_plan_sn_list
     from current_fba_plan_match
     group by country_category, seller_name_new, seller_sku_adj
 ),
@@ -867,8 +923,8 @@ current_fba_shipped_doc as (
               or ish.closed_time is not null
             then ii.shipment_id
         end) as closed_shipment_count,
-        group_concat(distinct ii.shipment_id order by coalesce(ii.shipment_time, ii.source_create_time) separator ',') as fba_shipment_id_list,
-        group_concat(distinct ii.shipment_sn order by coalesce(ii.shipment_time, ii.source_create_time) separator ',') as fba_shipment_sn_list
+        group_concat(distinct ii.shipment_id order by coalesce(ii.shipment_time, ii.source_create_time), ii.shipment_id separator ',') as fba_shipment_id_list,
+        group_concat(distinct ii.shipment_sn order by coalesce(ii.shipment_time, ii.source_create_time), ii.shipment_sn separator ',') as fba_shipment_sn_list
     from current_fba_plan_match cfpm
     join dashboard_tracking_inbound_item_sync ii
       on ii.shipment_order_sn = cfpm.order_sn collate utf8mb4_unicode_ci
@@ -900,7 +956,7 @@ all_fba_plan_match as (
         fp.plan_create_time,
         fp.shipment_plan_quantity
     from base p0
-    join dashboard_tracking_fba_shipment_plan_sync fp
+    join fba_plan_keys fp
       on fp.plan_create_time >= p0.cur_date
      and fp.plan_create_time < date_add(date_add(p0.cur_date, interval 30 day), interval 1 day)
      and fp.country_category = p0.country_category collate utf8mb4_unicode_ci
@@ -962,7 +1018,7 @@ historical_fba_plan_doc as (
         count(distinct case when coalesce(fsd.active_fba_shipment_count, 0) > 0 then hfp.order_sn end) as historical_fba_in_transit_count,
         sum(coalesce(fsd.active_fba_in_transit_qty, 0)) as historical_fba_in_transit_qty,
         count(distinct case when coalesce(fsd.fba_shipment_count, 0) > 0 and coalesce(fsd.active_fba_shipment_count, 0) = 0 then hfp.order_sn end) as historical_fba_completed_count,
-        group_concat(distinct hfp.order_sn order by hfp.plan_create_time separator ',') as historical_fba_plan_sn_list
+        group_concat(distinct hfp.order_sn order by hfp.plan_create_time, hfp.order_sn separator ',') as historical_fba_plan_sn_list
     from historical_fba_plan_match hfp
     left join fba_shipment_status_doc fsd
       on fsd.shipment_order_sn = hfp.order_sn collate utf8mb4_unicode_ci
@@ -1166,10 +1222,10 @@ left join historical_fba_plan_doc hfpd
  and hfpd.seller_name_new = a.seller_name_new
  and hfpd.seller_sku_adj = a.seller_sku_adj;
 """.format(
-    ROLE_AGGREGATE_7D_SQL=role_aggregate_sql(7, snapshot_dates_sql="select latest_replenishment_date from agg"),
-    ROLE_AGGREGATE_14D_SQL=role_aggregate_sql(14, snapshot_dates_sql="select latest_replenishment_date from agg"),
-    ROLE_AGGREGATE_30D_SQL=role_aggregate_sql(30, snapshot_dates_sql="select latest_replenishment_date from agg"),
-    ROLE_AGGREGATE_90D_SQL=role_aggregate_sql(90, snapshot_dates_sql="select latest_replenishment_date from agg"),
+    ROLE_AGGREGATE_7D_SQL=role_aggregate_sql(7, tracked=True),
+    ROLE_AGGREGATE_14D_SQL=role_aggregate_sql(14, tracked=True),
+    ROLE_AGGREGATE_30D_SQL=role_aggregate_sql(30, tracked=True),
+    ROLE_AGGREGATE_90D_SQL=role_aggregate_sql(90, tracked=True),
     PRODUCT_CATEGORY_7D_SQL=PRODUCT_CATEGORY_7D_SQL,
     PRODUCT_CATEGORY_14D_SQL=PRODUCT_CATEGORY_14D_SQL,
     PRODUCT_CATEGORY_30D_SQL=PRODUCT_CATEGORY_30D_SQL,
